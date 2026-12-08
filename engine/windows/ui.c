@@ -2,11 +2,14 @@
 #include <initguid.h>
 #include <d2d1.h>
 #include <dwrite.h>
+#include <float.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <wchar.h>
 #include "engine/windows/ui.h"
 #include "engine/windows/utf8.h"
+#include "engine/shared/vulkan/vk.h"
 
 #ifndef D2DERR_RECREATE_TARGET
 #define D2DERR_RECREATE_TARGET ((HRESULT)0x8899000CL)
@@ -16,6 +19,10 @@
 #define INPUT_WIDTH 150.0f
 #define CARET_WIDTH 1.0f
 #define CARET_TIMER 1
+#define VULKAN_TIMER 2
+#define VULKAN_FRAME_MS 16
+#define VULKAN_WIDTH 300.0f
+#define VULKAN_HEIGHT 150.0f
 
 typedef HRESULT (WINAPI *D2D1CreateFactoryFn)(D2D1_FACTORY_TYPE, REFIID, const D2D1_FACTORY_OPTIONS *, void **);
 typedef HRESULT (WINAPI *DWriteCreateFactoryFn)(DWRITE_FACTORY_TYPE, REFIID, IUnknown **);
@@ -69,6 +76,14 @@ typedef struct {
     float              border_width;
     float              shape_width;
     float              shape_height;
+    VkView            *vk;
+    ID2D1Bitmap       *frame;
+    uint8_t           *pixels;
+    UINT32             frame_width;
+    UINT32             frame_height;
+    float              frame_dpi;
+    double             vk_start;
+    uintptr_t          on_frame;
 } Node;
 
 struct Ui {
@@ -105,10 +120,22 @@ struct Ui {
     bool                   has_focus;
     bool                   caret_on;
     bool                   dirty;
+    bool                   vk_timer;
+    int32_t                fps;
     wchar_t                pending_high;
 };
 
 static float maxf(float a, float b) { return a > b ? a : b; }
+
+static double seconds_now(void) {
+    static LARGE_INTEGER freq;
+    if (freq.QuadPart == 0) {
+        QueryPerformanceFrequency(&freq);
+    }
+    LARGE_INTEGER c;
+    QueryPerformanceCounter(&c);
+    return (double)c.QuadPart / (double)freq.QuadPart;
+}
 static float minf(float a, float b) { return a < b ? a : b; }
 
 static float clamp_size(float v, float min, float max) {
@@ -146,7 +173,8 @@ static D2D1_RECT_F rect(float left, float top, float right, float bottom) {
 }
 
 static bool is_container(const Node *n) {
-    return n->kind != ELEMENT_BUTTON && n->kind != ELEMENT_INPUT && n->kind != ELEMENT_TEXT;
+    return n->kind != ELEMENT_BUTTON && n->kind != ELEMENT_INPUT && n->kind != ELEMENT_TEXT &&
+           n->kind != ELEMENT_VULKAN;
 }
 
 static float inset_x(const Style *s) {
@@ -540,6 +568,9 @@ static float content_pref_width(const Ui *ui, const Node *n) {
     if (n->kind == ELEMENT_INPUT) {
         return INPUT_WIDTH;
     }
+    if (n->kind == ELEMENT_VULKAN) {
+        return VULKAN_WIDTH;
+    }
     if (n->kind == ELEMENT_BUTTON || n->kind == ELEMENT_TEXT) {
         return n->text_width;
     }
@@ -791,6 +822,13 @@ static bool add_elements(Ui *ui, const Element *elements, size_t len, size_t *ou
             init_text(ui, n, &e->text);
             continue;
         }
+        if (e->kind == ELEMENT_VULKAN) {
+            n->text_height = VULKAN_HEIGHT;
+            n->vk = vkview_create(&e->scene);
+            n->vk_start = seconds_now();
+            n->on_frame = e->scene.on_frame;
+            continue;
+        }
         if (e->children_len > 0) {
             n->children = calloc(e->children_len, sizeof(*n->children));
             if (!n->children) {
@@ -857,7 +895,18 @@ static bool create_target(Ui *ui) {
     return true;
 }
 
+static void release_frame(Node *n) {
+    if (n->frame) {
+        ID2D1Bitmap_Release(n->frame);
+        n->frame = NULL;
+    }
+}
+
 static void release_target(Ui *ui) {
+    // Bitmaps belong to the render target, so they go with it.
+    for (size_t i = 0; i < ui->nodes_len; i++) {
+        release_frame(&ui->nodes[i]);
+    }
     if (ui->brush) {
         ID2D1SolidColorBrush_Release(ui->brush);
         ui->brush = NULL;
@@ -904,6 +953,64 @@ static void draw_input(Ui *ui, Node *n) {
     ID2D1HwndRenderTarget_PopAxisAlignedClip(ui->target);
 }
 
+static void draw_vulkan(Ui *ui, Node *n) {
+    float cw = n->content.right - n->content.left;
+    float ch = n->content.bottom - n->content.top;
+    UINT32 pw = (UINT32)(cw * ui->dpi / BASE_DPI + 0.5f);
+    UINT32 ph = (UINT32)(ch * ui->dpi / BASE_DPI + 0.5f);
+    if (!n->vk || pw == 0 || ph == 0) {
+        return;
+    }
+    if (!n->frame || n->frame_width != pw || n->frame_height != ph || n->frame_dpi != ui->dpi) {
+        release_frame(n);
+        free(n->pixels);
+        n->pixels = malloc((size_t)pw * ph * 4);
+        if (!n->pixels) {
+            return;
+        }
+        D2D1_BITMAP_PROPERTIES props = {
+            { DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED }, ui->dpi, ui->dpi,
+        };
+        D2D1_SIZE_U size = { pw, ph };
+        if (FAILED(ID2D1HwndRenderTarget_CreateBitmap(ui->target, size, NULL, 0, &props, &n->frame))) {
+            n->frame = NULL;
+            return;
+        }
+        n->frame_width = pw;
+        n->frame_height = ph;
+        n->frame_dpi = ui->dpi;
+    }
+    if (!vkview_render(n->vk, (int)pw, (int)ph, seconds_now() - n->vk_start, n->style.background_color,
+                       n->pixels, (int)(pw * 4)) ||
+        FAILED(ID2D1Bitmap_CopyFromMemory(n->frame, NULL, n->pixels, pw * 4))) {
+        return;
+    }
+    if (n->on_frame && ui->handler) {
+        ui->handler(n->on_frame);
+    }
+
+    // Mask with the rounded shape, so BorderRadius works on the 3D view.
+    ID2D1Layer *layer = NULL;
+    if (n->shape && SUCCEEDED(ID2D1HwndRenderTarget_CreateLayer(ui->target, NULL, &layer))) {
+        D2D1_LAYER_PARAMETERS params = {
+            .contentBounds = { -FLT_MAX, -FLT_MAX, FLT_MAX, FLT_MAX },
+            .geometricMask = (ID2D1Geometry *)n->shape,
+            .maskAntialiasMode = D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+            .maskTransform = { .m11 = 1, .m22 = 1 },
+            .opacity = 1.0f,
+            .opacityBrush = NULL,
+            .layerOptions = D2D1_LAYER_OPTIONS_NONE,
+        };
+        ID2D1HwndRenderTarget_PushLayer(ui->target, &params, layer);
+    }
+    ID2D1HwndRenderTarget_DrawBitmap(ui->target, n->frame, &n->content, 1.0f,
+                                     D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, NULL);
+    if (layer) {
+        ID2D1HwndRenderTarget_PopLayer(ui->target);
+        ID2D1Layer_Release(layer);
+    }
+}
+
 static void draw_node(Ui *ui, Node *n) {
     ID2D1Brush *brush = (ID2D1Brush *)ui->brush;
     const Style *s = &n->style;
@@ -929,6 +1036,9 @@ static void draw_node(Ui *ui, Node *n) {
     }
     if (n->kind == ELEMENT_INPUT) {
         draw_input(ui, n);
+    }
+    if (n->kind == ELEMENT_VULKAN) {
+        draw_vulkan(ui, n);
     }
 }
 
@@ -1042,6 +1152,76 @@ static void set_hot(Ui *ui, ptrdiff_t hot, bool inside) {
     }
 }
 
+static void free_nodes(Ui *ui) {
+    for (size_t i = 0; i < ui->nodes_len; i++) {
+        Node *n = &ui->nodes[i];
+        if (n->text) {
+            IDWriteTextLayout_Release(n->text);
+        }
+        if (n->placeholder) {
+            IDWriteTextLayout_Release(n->placeholder);
+        }
+        if (n->shape) {
+            ID2D1PathGeometry_Release(n->shape);
+        }
+        if (n->border) {
+            ID2D1PathGeometry_Release(n->border);
+        }
+        release_frame(n);
+        free(n->pixels);
+        vkview_destroy(n->vk);
+        free(n->children);
+        free(n->value);
+    }
+    free(ui->nodes);
+    free(ui->order);
+    free(ui->roots);
+    ui->nodes = NULL;
+    ui->order = NULL;
+    ui->roots = NULL;
+    ui->nodes_len = 0;
+    ui->roots_len = 0;
+}
+
+// Vulkan views animate, so repaint at the app's FPS (about 60 by default) while one is on screen.
+static void sync_vulkan_timer(Ui *ui) {
+    bool any = false;
+    for (size_t i = 0; i < ui->nodes_len && !any; i++) {
+        any = ui->nodes[i].vk != NULL;
+    }
+    if (any && !ui->vk_timer) {
+        UINT ms = ui->fps > 0 ? (UINT)(1000 / ui->fps) : VULKAN_FRAME_MS;
+        ui->vk_timer = SetTimer(ui->hwnd, VULKAN_TIMER, ms > 0 ? ms : 1, NULL) != 0;
+    } else if (!any && ui->vk_timer) {
+        KillTimer(ui->hwnd, VULKAN_TIMER);
+        ui->vk_timer = false;
+    }
+}
+
+// Copies everything it needs out of elements, so the caller may free them afterwards.
+static bool build_nodes(Ui *ui, const Element *elements, size_t len) {
+    ui->track = ui->app_cursor != CURSOR_AUTO;
+    size_t total = count_elements(elements, len);
+    if (total > 0) {
+        ui->nodes = calloc(total, sizeof(*ui->nodes));
+        ui->order = calloc(total, sizeof(*ui->order));
+        ui->roots = calloc(len, sizeof(*ui->roots));
+        if (!ui->nodes || !ui->order || !ui->roots || !add_elements(ui, elements, len, ui->roots, -1)) {
+            return false;
+        }
+        ui->roots_len = len;
+        for (size_t i = 0; i < total; i++) {
+            ui->order[i] = i;
+        }
+        sort_by_z(ui);
+        layout(ui, client_width(ui));
+    }
+    ui->cursor_kind = cursor_at(ui, -1);
+    ui->cursor = system_cursor(ui->cursor_kind);
+    sync_vulkan_timer(ui);
+    return true;
+}
+
 Ui *ui_create(HWND hwnd, const App *app, AsyncHandler handler, ChangeHandler change_handler, UINT dpi) {
     Ui *ui = calloc(1, sizeof(*ui));
     if (!ui) {
@@ -1073,54 +1253,35 @@ Ui *ui_create(HWND hwnd, const App *app, AsyncHandler handler, ChangeHandler cha
         IDWriteTextLayout_Release(probe);
     }
 
-    size_t total = count_elements(app->children, app->children_len);
-    if (total > 0) {
-        ui->nodes = calloc(total, sizeof(*ui->nodes));
-        ui->order = calloc(total, sizeof(*ui->order));
-        ui->roots = calloc(app->children_len, sizeof(*ui->roots));
-        if (!ui->nodes || !ui->order || !ui->roots ||
-            !add_elements(ui, app->children, app->children_len, ui->roots, -1)) {
-            ui_destroy(ui);
-            return NULL;
-        }
-        ui->roots_len = app->children_len;
-        for (size_t i = 0; i < total; i++) {
-            ui->order[i] = i;
-        }
-        sort_by_z(ui);
-        layout(ui, client_width(ui));
-    }
     ui->app_cursor = app->style.cursor;
-    ui->track = ui->track || ui->app_cursor != CURSOR_AUTO;
-    ui->cursor_kind = cursor_at(ui, -1);
-    ui->cursor = system_cursor(ui->cursor_kind);
+    ui->fps = app->fps > 0 ? app->fps : 0;
+    if (!build_nodes(ui, app->children, app->children_len)) {
+        ui_destroy(ui);
+        return NULL;
+    }
     return ui;
+}
+
+void ui_set_root(Ui *ui, const Element *children, size_t len) {
+    set_focus(ui, -1);
+    if (ui->pressed >= 0) {
+        ui->pressed = -1;
+        ReleaseCapture();
+    }
+    ui->hot = -1;
+    free_nodes(ui);
+    if (!build_nodes(ui, children, len)) {
+        free_nodes(ui);
+        fprintf(stderr, "gui: sem memória para trocar de página\n");
+    }
+    InvalidateRect(ui->hwnd, NULL, FALSE);
 }
 
 void ui_destroy(Ui *ui) {
     if (!ui) {
         return;
     }
-    for (size_t i = 0; i < ui->nodes_len; i++) {
-        Node *n = &ui->nodes[i];
-        if (n->text) {
-            IDWriteTextLayout_Release(n->text);
-        }
-        if (n->placeholder) {
-            IDWriteTextLayout_Release(n->placeholder);
-        }
-        if (n->shape) {
-            ID2D1PathGeometry_Release(n->shape);
-        }
-        if (n->border) {
-            ID2D1PathGeometry_Release(n->border);
-        }
-        free(n->children);
-        free(n->value);
-    }
-    free(ui->nodes);
-    free(ui->order);
-    free(ui->roots);
+    free_nodes(ui);
 
     release_target(ui);
     if (ui->font) {
@@ -1304,6 +1465,10 @@ bool ui_key_down(Ui *ui, UINT key) {
 }
 
 void ui_timer(Ui *ui, UINT_PTR id) {
+    if (id == VULKAN_TIMER) {
+        InvalidateRect(ui->hwnd, NULL, FALSE);
+        return;
+    }
     if (id == CARET_TIMER) {
         ui->caret_on = !ui->caret_on;
         InvalidateRect(ui->hwnd, NULL, FALSE);
@@ -1334,4 +1499,33 @@ void ui_mouse_leave(Ui *ui) {
 bool ui_set_cursor(Ui *ui) {
     SetCursor(ui->cursor);
     return true;
+}
+
+void ui_instance(Ui *ui, uint64_t id, int32_t op, const float *position, int32_t animation) {
+    for (size_t i = 0; i < ui->nodes_len; i++) {
+        if (ui->nodes[i].vk) {
+            vkview_instance(ui->nodes[i].vk, id, op, position, animation);
+        }
+    }
+}
+
+bool ui_view_apply(Ui *ui, uint64_t view_id, const Scene *additions) {
+    for (size_t i = 0; i < ui->nodes_len; i++) {
+        if (ui->nodes[i].vk && vkview_apply(ui->nodes[i].vk, view_id, additions)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void ui_set_camera(Ui *ui, uint64_t id, const SceneCamera *camera) {
+    for (size_t i = 0; i < ui->nodes_len; i++) {
+        if (ui->nodes[i].vk) {
+            vkview_set_camera(ui->nodes[i].vk, id, camera);
+        }
+    }
+}
+
+bool ui_input_focused(Ui *ui) {
+    return ui->focused >= 0;
 }
