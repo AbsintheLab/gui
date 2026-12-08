@@ -5,8 +5,10 @@ package gui
 */
 import "C"
 import (
+	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 	"unsafe"
 )
 
@@ -48,13 +50,14 @@ type loop struct {
 	queue []func()
 	wake  chan struct{}
 	stop  chan struct{}
+	done  chan struct{}
 	texts []*Texts
 }
 
 var running atomic.Pointer[loop]
 
 func newLoop() *loop {
-	return &loop{wake: make(chan struct{}, 1), stop: make(chan struct{})}
+	return &loop{wake: make(chan struct{}, 1), stop: make(chan struct{}), done: make(chan struct{})}
 }
 
 func (l *loop) post(fn func()) {
@@ -68,6 +71,7 @@ func (l *loop) post(fn func()) {
 }
 
 func (l *loop) run() {
+	defer close(l.done)
 	var batch []func()
 	for {
 		select {
@@ -94,11 +98,30 @@ func (l *loop) refresh() {
 	}
 }
 
+// awaitFunc marks an Async task with Wait(): guiInvoke blocks until the loop has run it,
+// so the engine's scheduler does not fire it again while it is still running.
+type awaitFunc func()
+
 //export guiInvoke
 func guiInvoke(id C.uintptr_t) {
-	if fn, ok := lookup(id).(func()); ok {
-		if l := running.Load(); l != nil {
-			l.post(fn)
+	l := running.Load()
+	if l == nil {
+		return
+	}
+	switch fn := lookup(id).(type) {
+	case func():
+		l.post(fn)
+	case *frameFunc:
+		fn.tick(l)
+	case awaitFunc:
+		done := make(chan struct{})
+		l.post(func() {
+			defer close(done)
+			fn()
+		})
+		select {
+		case <-done:
+		case <-l.stop:
 		}
 	}
 }
@@ -132,4 +155,185 @@ func (in *Inputs) notify() {
 	if fn != nil {
 		fn(value)
 	}
+}
+
+type keyState struct {
+	down    bool
+	since   time.Time
+	presses uint64                   // physical presses so far; auto-repeat does not count
+	clicked uint64                   // presses already reported by Click
+	held    map[time.Duration]uint64 // press already reported by Hold, per duration
+}
+
+var keys = struct {
+	sync.Mutex
+	state map[string]*keyState
+}{state: map[string]*keyState{}}
+
+func resetKeys() {
+	keys.Lock()
+	clear(keys.state)
+	keys.Unlock()
+}
+
+// keyLocked returns the state of a key; keys must be locked.
+func keyLocked(name string) *keyState {
+	k := keys.state[name]
+	if k == nil {
+		k = &keyState{held: map[time.Duration]uint64{}}
+		keys.state[name] = k
+	}
+	return k
+}
+
+//export guiKey
+func guiKey(key *C.char, down C.bool) {
+	keys.Lock()
+	defer keys.Unlock()
+	if key == nil {
+		for _, k := range keys.state {
+			k.down = false
+		}
+		return
+	}
+	k := keyLocked(C.GoString(key))
+	switch {
+	case bool(down) && !k.down:
+		k.down = true
+		k.since = time.Now()
+		k.presses++
+	case !bool(down):
+		k.down = false
+	}
+}
+
+// Key is a keyboard key, polled from OnFrame, Async or any callback.
+// Names: letters and digits in lowercase ("w", "1"), "space", "shift", "ctrl", "alt",
+// "enter", "escape", "tab", "backspace", "up", "down", "left", "right".
+// Typing into a focused Input does not count, and every key is released when the window loses focus.
+type Key struct {
+	name string
+}
+
+func (a *App) Key(name string) Key {
+	return Key{strings.ToLower(name)}
+}
+
+// Pressed reports whether the key is held down right now.
+func (k Key) Pressed() bool {
+	keys.Lock()
+	defer keys.Unlock()
+	return keyLocked(k.name).down
+}
+
+// Click reports whether the key was pressed since the last Click call for it,
+// so each press counts once even if it happened between two frames.
+func (k Key) Click() bool {
+	keys.Lock()
+	defer keys.Unlock()
+	s := keyLocked(k.name)
+	if s.presses == s.clicked {
+		return false
+	}
+	s.clicked = s.presses
+	return true
+}
+
+// Hold reports, once per press, that the key has been held for at least d.
+// Releasing earlier does not count; use Pressed for "while held".
+func (k Key) Hold(d time.Duration) bool {
+	keys.Lock()
+	defer keys.Unlock()
+	s := keyLocked(k.name)
+	if !s.down || time.Since(s.since) < d || s.held[d] == s.presses {
+		return false
+	}
+	s.held[d] = s.presses
+	return true
+}
+
+// frameFunc is a per-frame callback. A frame is only queued once the previous one
+// has run, so a slow callback skips frames instead of piling them up.
+type frameFunc struct {
+	fn     func(dt float64)
+	queued atomic.Bool
+	last   time.Time // touched only on the loop goroutine
+}
+
+func (f *frameFunc) tick(l *loop) {
+	if !f.queued.Swap(true) {
+		l.post(f.run)
+	}
+}
+
+func (f *frameFunc) run() {
+	f.queued.Store(false)
+	now := time.Now()
+	dt := 0.0
+	if !f.last.IsZero() {
+		dt = now.Sub(f.last).Seconds()
+	}
+	f.last = now
+	f.fn(dt)
+}
+
+var mouse = struct {
+	sync.Mutex
+	dx, dy float64
+	locked bool
+}{}
+
+func resetMouse() {
+	mouse.Lock()
+	mouse.dx, mouse.dy, mouse.locked = 0, 0, false
+	mouse.Unlock()
+}
+
+//export guiMouse
+func guiMouse(dx, dy C.double, locked C.bool) {
+	mouse.Lock()
+	mouse.dx += float64(dx)
+	mouse.dy += float64(dy)
+	mouse.locked = bool(locked)
+	mouse.Unlock()
+}
+
+// Mouse is the window's mouse, polled from OnFrame, Async or any callback.
+// Its buttons are keys: app.Key("mouseleft"), "mouseright" and "mousemiddle".
+type Mouse struct{}
+
+// Mouse returns the mouse. Calling it before Start lets the app lock the pointer;
+// on a Linux Wayland desktop that makes the window open through XWayland
+// (unless GDK_BACKEND is set), since GTK 3 cannot lock the pointer on Wayland itself.
+func (a *App) Mouse() Mouse {
+	a.pointerLock = true
+	return Mouse{}
+}
+
+// Lock hides the cursor and keeps it inside the window, so Move keeps reporting
+// movement past the screen edges. It only works while the window has focus;
+// Escape and losing focus unlock it.
+func (Mouse) Lock() {
+	C.engine_set_mouse_lock(true)
+}
+
+func (Mouse) Unlock() {
+	C.engine_set_mouse_lock(false)
+}
+
+// Locked reports whether the pointer is locked right now.
+func (Mouse) Locked() bool {
+	mouse.Lock()
+	defer mouse.Unlock()
+	return mouse.locked
+}
+
+// Move returns how far the mouse moved since the last Move call, in pixels
+// (raw mouse units on Windows while locked). Right and down are positive.
+func (Mouse) Move() (dx, dy float64) {
+	mouse.Lock()
+	defer mouse.Unlock()
+	dx, dy = mouse.dx, mouse.dy
+	mouse.dx, mouse.dy = 0, 0
+	return dx, dy
 }
