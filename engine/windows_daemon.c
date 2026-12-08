@@ -1,10 +1,12 @@
 #include "engine/windows/platform.h"
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include "engine/shared/engine.h"
 
 #include "engine/windows/utf8.c"
 #include "engine/windows/async.c"
+#include "engine/shared/vulkan/vk.c"
 #include "engine/windows/ui.c"
 
 #ifndef WM_DPICHANGED
@@ -17,6 +19,11 @@
 #define WINDOW_CLASS L"GuiEngineWindow"
 #define DPI_CONTEXT_PER_MONITOR_V2 ((HANDLE)(intptr_t)-4)
 #define WM_GUI_SET_TEXT (WM_APP + 1)
+#define WM_GUI_SET_ROOT (WM_APP + 2)
+#define WM_GUI_INSTANCE (WM_APP + 3)
+#define WM_GUI_VIEW     (WM_APP + 6)
+#define WM_GUI_CAMERA   (WM_APP + 4)
+#define WM_GUI_MOUSE    (WM_APP + 5)
 
 typedef struct {
     uintptr_t id;
@@ -24,7 +31,62 @@ typedef struct {
     wchar_t   text[];
 } TextUpdate;
 
+typedef struct {
+    Element *children;
+    size_t   len;
+} RootUpdate;
+
+typedef struct {
+    uint64_t    id;
+    SceneCamera camera;
+} CameraUpdate;
+
+typedef struct {
+    uint64_t id;
+    int32_t  op;
+    float    position[3];
+    int32_t  animation;
+} InstanceUpdate;
+
+typedef struct {
+    uint64_t     view_id;
+    const Scene *scene;
+} ViewApply;
+
 static HWND volatile engine_window;
+
+// Pointer lock state; UI thread only.
+static bool mouse_locked;
+static bool mouse_have_last;
+static int  mouse_last_x;
+static int  mouse_last_y;
+
+static void mouse_clip(HWND hwnd) {
+    RECT r;
+    GetClientRect(hwnd, &r);
+    MapWindowPoints(hwnd, NULL, (POINT *)&r, 2);
+    ClipCursor(&r);
+}
+
+// Locking clips and hides the cursor; movement then comes from raw input,
+// which keeps reporting when the cursor is pinned against the clip edge.
+static void mouse_set_lock(HWND hwnd, bool lock) {
+    if (lock == mouse_locked || (lock && GetFocus() != hwnd)) {
+        return;
+    }
+    RAWINPUTDEVICE rid = { 0x01, 0x02, lock ? 0 : RIDEV_REMOVE, lock ? hwnd : NULL }; // generic mouse
+    RegisterRawInputDevices(&rid, 1, sizeof(rid));
+    if (lock) {
+        mouse_clip(hwnd);
+        ShowCursor(FALSE);
+    } else {
+        ClipCursor(NULL);
+        ShowCursor(TRUE);
+    }
+    mouse_locked = lock;
+    mouse_have_last = false;
+    engine_mouse(0, 0, lock);
+}
 
 typedef BOOL (WINAPI *SetProcessDpiAwarenessContextFn)(HANDLE);
 typedef UINT (WINAPI *GetDpiForWindowFn)(HWND);
@@ -108,6 +170,30 @@ static void apply_limits(HWND hwnd, const Window *w, MINMAXINFO *mmi) {
     }
 }
 
+// Names a virtual key; letters and digits come out lowercase, so Shift+W is still "w".
+static const char *key_name(WPARAM vk, char buf[2]) {
+    switch (vk) {
+    case VK_SPACE:   return "space";
+    case VK_SHIFT:   return "shift";
+    case VK_CONTROL: return "ctrl";
+    case VK_MENU:    return "alt";
+    case VK_RETURN:  return "enter";
+    case VK_ESCAPE:  return "escape";
+    case VK_TAB:     return "tab";
+    case VK_BACK:    return "backspace";
+    case VK_UP:      return "up";
+    case VK_DOWN:    return "down";
+    case VK_LEFT:    return "left";
+    case VK_RIGHT:   return "right";
+    }
+    if ((vk >= 'A' && vk <= 'Z') || (vk >= '0' && vk <= '9')) {
+        buf[0] = (char)(vk >= 'A' ? vk - 'A' + 'a' : vk);
+        buf[1] = '\0';
+        return buf;
+    }
+    return NULL;
+}
+
 static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     Window *w = (Window *)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
 
@@ -156,7 +242,56 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     }
 
+    case WM_GUI_SET_ROOT: {
+        const RootUpdate *u = (const RootUpdate *)lp;
+        if (w && w->ui) {
+            ui_set_root(w->ui, u->children, u->len);
+            return 1;
+        }
+        return 0;
+    }
+
+    case WM_GUI_CAMERA: {
+        CameraUpdate *u = (CameraUpdate *)lp;
+        if (w && w->ui) {
+            ui_set_camera(w->ui, u->id, &u->camera);
+        }
+        free(u);
+        return 0;
+    }
+
+    case WM_GUI_MOUSE:
+        mouse_set_lock(hwnd, wp != 0);
+        return 0;
+
+    case WM_INPUT: {
+        RAWINPUT ri;
+        UINT size = sizeof(ri);
+        if (mouse_locked &&
+            GetRawInputData((HRAWINPUT)lp, RID_INPUT, &ri, &size, sizeof(RAWINPUTHEADER)) != (UINT)-1 &&
+            ri.header.dwType == RIM_TYPEMOUSE && !(ri.data.mouse.usFlags & MOUSE_MOVE_ABSOLUTE) &&
+            (ri.data.mouse.lLastX != 0 || ri.data.mouse.lLastY != 0)) {
+            engine_mouse(ri.data.mouse.lLastX, ri.data.mouse.lLastY, true);
+        }
+        break; // DefWindowProc releases the raw input buffer
+    }
+
+    case WM_GUI_INSTANCE: {
+        InstanceUpdate *u = (InstanceUpdate *)lp;
+        if (w && w->ui) {
+            ui_instance(w->ui, u->id, u->op, u->position, u->animation);
+        }
+        free(u);
+        return 0;
+    }
+
+    case WM_GUI_VIEW: {
+        const ViewApply *u = (const ViewApply *)lp;
+        return w && w->ui && ui_view_apply(w->ui, u->view_id, u->scene) ? 1 : 0;
+    }
+
     case WM_DESTROY:
+        mouse_set_lock(hwnd, false);
         InterlockedExchangePointer((void *volatile *)&engine_window, NULL);
         PostQuitMessage(0);
         return 0;
@@ -180,21 +315,57 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
     case WM_SIZE:
         ui_resize(w->ui, LOWORD(lp), HIWORD(lp));
+        if (mouse_locked) {
+            mouse_clip(hwnd);
+        }
         return 0;
 
+    case WM_MOVE:
+        if (mouse_locked) {
+            mouse_clip(hwnd);
+        }
+        break;
+
     case WM_LBUTTONDOWN:
-        ui_mouse_down(w->ui, (short)LOWORD(lp), (short)HIWORD(lp));
+        engine_key("mouseleft", true);
+        // While locked the cursor is hidden, so clicks are not aimed at elements.
+        if (!mouse_locked) {
+            ui_mouse_down(w->ui, (short)LOWORD(lp), (short)HIWORD(lp));
+        }
         return 0;
 
     case WM_LBUTTONUP:
+        engine_key("mouseleft", false);
         ui_mouse_up(w->ui, (short)LOWORD(lp), (short)HIWORD(lp));
         return 0;
 
-    case WM_MOUSEMOVE:
-        ui_mouse_move(w->ui, (short)LOWORD(lp), (short)HIWORD(lp));
+    case WM_RBUTTONDOWN:
+    case WM_RBUTTONUP:
+        engine_key("mouseright", msg == WM_RBUTTONDOWN);
+        break;
+
+    case WM_MBUTTONDOWN:
+    case WM_MBUTTONUP:
+        engine_key("mousemiddle", msg == WM_MBUTTONDOWN);
+        break;
+
+    case WM_MOUSEMOVE: {
+        if (mouse_locked) {
+            return 0; // raw input reports locked movement
+        }
+        int x = (short)LOWORD(lp), y = (short)HIWORD(lp);
+        if (mouse_have_last) {
+            engine_mouse(x - mouse_last_x, y - mouse_last_y, false);
+        }
+        mouse_last_x = x;
+        mouse_last_y = y;
+        mouse_have_last = true;
+        ui_mouse_move(w->ui, x, y);
         return 0;
+    }
 
     case WM_MOUSELEAVE:
+        mouse_have_last = false;
         ui_mouse_leave(w->ui);
         return 0;
 
@@ -207,10 +378,32 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
 
     case WM_KEYDOWN:
+        if (mouse_locked && wp == VK_ESCAPE) {
+            mouse_set_lock(hwnd, false); // Escape always frees the mouse
+        }
         if (ui_key_down(w->ui, (UINT)wp)) {
             return 0;
         }
+        if (!ui_input_focused(w->ui)) {
+            char buf[2];
+            engine_key(key_name(wp, buf), true);
+        }
         break;
+
+    case WM_SYSKEYDOWN:
+        if (!ui_input_focused(w->ui)) {
+            char buf[2];
+            engine_key(key_name(wp, buf), true);
+        }
+        break; // DefWindowProc still handles Alt+F4 and the menu keys
+
+    case WM_KEYUP:
+    case WM_SYSKEYUP: {
+        // Always report releases, so a key held before focusing an input is not stuck.
+        char buf[2];
+        engine_key(key_name(wp, buf), false);
+        break;
+    }
 
     case WM_TIMER:
         ui_timer(w->ui, wp);
@@ -222,6 +415,8 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
     case WM_KILLFOCUS:
         ui_window_focus(w->ui, false);
+        engine_key(NULL, false);
+        mouse_set_lock(hwnd, false);
         return 0;
 
     case WM_SETCURSOR:
@@ -272,6 +467,8 @@ static void report_error(const char *what) {
 
 void engine_start(App *app) {
     dpi_init();
+    mouse_locked = false;
+    mouse_have_last = false;
 
     Window win = {
         .min_width  = app->style.min_width,
@@ -355,7 +552,9 @@ void engine_start(App *app) {
         DestroyWindow(hwnd);
         PeekMessageW(&msg, NULL, WM_QUIT, WM_QUIT, PM_REMOVE);
     }
-    while (PeekMessageW(&msg, NULL, WM_GUI_SET_TEXT, WM_GUI_SET_TEXT, PM_REMOVE)) {
+    while (PeekMessageW(&msg, NULL, WM_GUI_SET_TEXT, WM_GUI_SET_TEXT, PM_REMOVE) ||
+           PeekMessageW(&msg, NULL, WM_GUI_CAMERA, WM_GUI_CAMERA, PM_REMOVE) ||
+           PeekMessageW(&msg, NULL, WM_GUI_INSTANCE, WM_GUI_INSTANCE, PM_REMOVE)) {
         free((void *)msg.lParam);
     }
     ui_destroy(win.ui);
@@ -382,5 +581,68 @@ void engine_set_text(uintptr_t id, const char *text, size_t len) {
     }
     if (!PostMessageW(hwnd, WM_GUI_SET_TEXT, 0, (LPARAM)u)) {
         free(u);
+    }
+}
+
+bool engine_set_root(Element *children, size_t len) {
+    HWND hwnd = engine_window;
+    if (!hwnd) {
+        return false;
+    }
+    // SendMessage blocks until the UI thread has copied the elements; it fails once the window is gone.
+    RootUpdate u = { children, len };
+    return SendMessageW(hwnd, WM_GUI_SET_ROOT, 0, (LPARAM)&u) == 1;
+}
+
+void engine_instance(uint64_t id, int32_t op, const float *position, int32_t animation) {
+    HWND hwnd = engine_window;
+    if (!hwnd) {
+        return;
+    }
+    InstanceUpdate *u = calloc(1, sizeof(*u));
+    if (!u) {
+        return;
+    }
+    u->id = id;
+    u->op = op;
+    if (position) {
+        memcpy(u->position, position, sizeof(u->position));
+    }
+    u->animation = animation;
+    if (!PostMessageW(hwnd, WM_GUI_INSTANCE, 0, (LPARAM)u)) {
+        free(u);
+    }
+}
+
+bool engine_view_apply(uint64_t view_id, const Scene *additions) {
+    HWND hwnd = engine_window;
+    if (!hwnd) {
+        return false;
+    }
+    // SendMessage blocks until the UI thread has copied the additions; it fails once the window is gone.
+    ViewApply u = { view_id, additions };
+    return SendMessageW(hwnd, WM_GUI_VIEW, 0, (LPARAM)&u) == 1;
+}
+
+void engine_set_camera(uint64_t id, const SceneCamera *camera) {
+    HWND hwnd = engine_window;
+    if (!hwnd) {
+        return;
+    }
+    CameraUpdate *u = malloc(sizeof(*u));
+    if (!u) {
+        return;
+    }
+    u->id = id;
+    u->camera = *camera;
+    if (!PostMessageW(hwnd, WM_GUI_CAMERA, 0, (LPARAM)u)) {
+        free(u);
+    }
+}
+
+void engine_set_mouse_lock(bool lock) {
+    HWND hwnd = engine_window;
+    if (hwnd) {
+        PostMessageW(hwnd, WM_GUI_MOUSE, lock ? 1 : 0, 0);
     }
 }
