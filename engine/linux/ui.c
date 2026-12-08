@@ -1,0 +1,1259 @@
+#include <gtk/gtk.h>
+#include <stdlib.h>
+#include <string.h>
+#include "engine/linux/ui.h"
+#include "engine/shared/vulkan/vk.h"
+
+#define INPUT_WIDTH 150.0f
+#define VULKAN_WIDTH 300.0f
+#define VULKAN_HEIGHT 150.0f
+#define CARET_WIDTH 1.0f
+
+typedef struct {
+    float top_left;
+    float top_right;
+    float bottom_right;
+    float bottom_left;
+} Radii;
+
+typedef struct {
+    float left;
+    float top;
+    float right;
+    float bottom;
+} Rect;
+
+enum {
+    HOVER_PAINT  = 1,
+    HOVER_LAYOUT = 2,
+    HOVER_Z      = 4,
+    HOVER_CURSOR = 8,
+};
+
+typedef struct {
+    ElementKind  kind;
+    Style        style;
+    Style        other;
+    uint8_t      hover_effect;
+    bool         hovered;
+    ptrdiff_t    parent;
+    size_t       end;
+    uintptr_t    on_click;
+    uintptr_t    on_change;
+    size_t      *children;
+    size_t       children_len;
+    PangoLayout *text;
+    PangoLayout *placeholder;
+    float        text_width;
+    float        text_height;
+    float        text_baseline;
+    char        *value;
+    size_t       value_len;
+    size_t       value_cap;
+    size_t       caret;
+    float        scroll;
+    float        width;
+    float        height;
+    float        x;
+    float        y;
+    Rect         rect;
+    Rect         content;
+    float        baseline;
+    Radii        radii;
+    Radii        border_radii;
+    float        border_width;
+    VkView      *vk;
+    cairo_surface_t *frame;
+    gint64       vk_start;
+    uintptr_t    on_frame;
+} Node;
+
+struct Ui {
+    GtkWidget    *widget;
+    GtkIMContext *im;
+    bool          im_active;
+    cairo_t      *probe;
+    AsyncHandler  handler;
+    ChangeHandler change_handler;
+    uint32_t      background;
+    float         pad_left;
+    float         pad_top;
+    float         pad_right;
+    float         line_height;
+    float         line_baseline;
+    Node         *nodes;
+    size_t       *order;
+    size_t        nodes_len;
+    size_t       *roots;
+    size_t        roots_len;
+    ptrdiff_t     pressed;
+    ptrdiff_t     hot;
+    bool          track;
+    Cursor        app_cursor;
+    Cursor        cursor_kind;
+    ptrdiff_t     focused;
+    bool          has_focus;
+    bool          caret_on;
+    guint         caret_timer;
+    guint         vk_tick;
+    int32_t       fps;
+    gint64        next_frame;
+    bool          dirty;
+};
+
+static float maxf(float a, float b) { return a > b ? a : b; }
+static float minf(float a, float b) { return a < b ? a : b; }
+
+static float clamp_size(float v, float min, float max) {
+    if (max > 0 && v > max) {
+        v = max;
+    }
+    if (min > 0 && v < min) {
+        v = min;
+    }
+    return v;
+}
+
+static void set_color(cairo_t *cr, uint32_t c, float alpha) {
+    cairo_set_source_rgba(cr,
+                          (double)((c >> 24) & 0xFF) / 255.0,
+                          (double)((c >> 16) & 0xFF) / 255.0,
+                          (double)((c >> 8) & 0xFF) / 255.0,
+                          (double)(c & 0xFF) / 255.0 * alpha);
+}
+
+static bool visible(uint32_t c) {
+    return (c & 0xFF) != 0;
+}
+
+static Rect rect(float left, float top, float right, float bottom) {
+    Rect r = { left, top, maxf(left, right), maxf(top, bottom) };
+    return r;
+}
+
+static bool is_container(const Node *n) {
+    return n->kind != ELEMENT_BUTTON && n->kind != ELEMENT_INPUT && n->kind != ELEMENT_TEXT &&
+           n->kind != ELEMENT_VULKAN;
+}
+
+static float inset_x(const Style *s) {
+    return s->padding_left + s->padding_right + 2 * maxf(s->border_size, 0);
+}
+
+static float inset_y(const Style *s) {
+    return s->padding_top + s->padding_bottom + 2 * maxf(s->border_size, 0);
+}
+
+static Radii fit_radii(Radii r, float width, float height) {
+    r.top_left = maxf(r.top_left, 0);
+    r.top_right = maxf(r.top_right, 0);
+    r.bottom_right = maxf(r.bottom_right, 0);
+    r.bottom_left = maxf(r.bottom_left, 0);
+
+    float sides[4][2] = {
+        { width,  r.top_left + r.top_right },
+        { width,  r.bottom_left + r.bottom_right },
+        { height, r.top_left + r.bottom_left },
+        { height, r.top_right + r.bottom_right },
+    };
+    float scale = 1;
+    for (int i = 0; i < 4; i++) {
+        if (sides[i][1] > sides[i][0]) {
+            scale = minf(scale, sides[i][0] / sides[i][1]);
+        }
+    }
+    if (scale < 1) {
+        r.top_left *= scale;
+        r.top_right *= scale;
+        r.bottom_right *= scale;
+        r.bottom_left *= scale;
+    }
+    return r;
+}
+
+static void rounded_rect(cairo_t *cr, Rect r, Radii rad) {
+    cairo_new_path(cr);
+    cairo_move_to(cr, r.left + rad.top_left, r.top);
+    cairo_line_to(cr, r.right - rad.top_right, r.top);
+    if (rad.top_right > 0) {
+        cairo_arc(cr, r.right - rad.top_right, r.top + rad.top_right, rad.top_right, -G_PI / 2, 0);
+    }
+    cairo_line_to(cr, r.right, r.bottom - rad.bottom_right);
+    if (rad.bottom_right > 0) {
+        cairo_arc(cr, r.right - rad.bottom_right, r.bottom - rad.bottom_right, rad.bottom_right, 0, G_PI / 2);
+    }
+    cairo_line_to(cr, r.left + rad.bottom_left, r.bottom);
+    if (rad.bottom_left > 0) {
+        cairo_arc(cr, r.left + rad.bottom_left, r.bottom - rad.bottom_left, rad.bottom_left, G_PI / 2, G_PI);
+    }
+    cairo_line_to(cr, r.left, r.top + rad.top_left);
+    if (rad.top_left > 0) {
+        cairo_arc(cr, r.left + rad.top_left, r.top + rad.top_left, rad.top_left, G_PI, 3 * G_PI / 2);
+    }
+    cairo_close_path(cr);
+}
+
+static PangoLayout *text_layout(Ui *ui, const char *text, size_t len) {
+    PangoLayout *layout = gtk_widget_create_pango_layout(ui->widget, NULL);
+    pango_layout_set_text(layout, text ? text : "", text ? (int)len : 0);
+    return layout;
+}
+
+static void measure_text(PangoLayout *layout, float *width, float *height, float *baseline) {
+    PangoRectangle logical;
+    pango_layout_get_extents(layout, NULL, &logical);
+    *width = (float)logical.width / PANGO_SCALE;
+    *height = (float)logical.height / PANGO_SCALE;
+    *baseline = (float)pango_layout_get_baseline(layout) / PANGO_SCALE;
+}
+
+static void set_text(Ui *ui, Node *n, const char *text, size_t len) {
+    if (n->text) {
+        g_object_unref(n->text);
+    }
+    n->text = text_layout(ui, text, len);
+    measure_text(n->text, &n->text_width, &n->text_height, &n->text_baseline);
+}
+
+static void init_button(Ui *ui, Node *n, const Button *b) {
+    n->on_click = b->on_click;
+    set_text(ui, n, b->text, b->text ? strlen(b->text) : 0);
+}
+
+static void init_text(Ui *ui, Node *n, const Text *t) {
+    set_text(ui, n, t->text, t->text ? strlen(t->text) : 0);
+}
+
+// Input
+
+static void input_relayout(Ui *ui, Node *n) {
+    if (n->text) {
+        g_object_unref(n->text);
+        n->text = NULL;
+    }
+    n->text_width = 0;
+    if (n->value_len > 0) {
+        float height, baseline;
+        n->text = text_layout(ui, n->value, n->value_len);
+        measure_text(n->text, &n->text_width, &height, &baseline);
+    }
+}
+
+static void init_input(Ui *ui, Node *n, const Input *in) {
+    n->on_change = in->on_change;
+    n->text_height = ui->line_height;
+    n->text_baseline = ui->line_baseline;
+
+    const char *value = in->value ? in->value : "";
+    n->value_len = strlen(value);
+    n->value_cap = n->value_len + 1;
+    n->value = malloc(n->value_cap);
+    if (n->value) {
+        memcpy(n->value, value, n->value_cap);
+    } else {
+        n->value_len = n->value_cap = 0;
+    }
+    n->caret = n->value_len;
+    input_relayout(ui, n);
+
+    if (in->placeholder && in->placeholder[0]) {
+        n->placeholder = text_layout(ui, in->placeholder, strlen(in->placeholder));
+    }
+}
+
+static size_t prev_pos(const Node *n, size_t pos) {
+    if (pos == 0) {
+        return 0;
+    }
+    const char *p = g_utf8_find_prev_char(n->value, n->value + pos);
+    return p ? (size_t)(p - n->value) : 0;
+}
+
+static size_t next_pos(const Node *n, size_t pos) {
+    if (pos >= n->value_len) {
+        return n->value_len;
+    }
+    size_t next = (size_t)(g_utf8_next_char(n->value + pos) - n->value);
+    return next > n->value_len ? n->value_len : next;
+}
+
+static float caret_x(const Node *n) {
+    if (!n->text || n->caret == 0) {
+        return 0;
+    }
+    PangoRectangle strong;
+    pango_layout_get_cursor_pos(n->text, (int)n->caret, &strong, NULL);
+    return (float)strong.x / PANGO_SCALE;
+}
+
+static void input_scroll(Node *n) {
+    float width = n->content.right - n->content.left - CARET_WIDTH;
+    if (width <= 0) {
+        n->scroll = 0;
+        return;
+    }
+    float x = caret_x(n);
+    if (x - n->scroll > width) {
+        n->scroll = x - width;
+    }
+    if (x < n->scroll) {
+        n->scroll = x;
+    }
+    n->scroll = minf(n->scroll, maxf(n->text_width - width, 0));
+}
+
+static size_t input_hit(const Node *n, float x) {
+    if (!n->text) {
+        return 0;
+    }
+    int index = 0, trailing = 0;
+    float local = x - n->rect.left - n->content.left + n->scroll;
+    pango_layout_xy_to_index(n->text, (int)(local * PANGO_SCALE), (int)(n->text_height / 2 * PANGO_SCALE),
+                             &index, &trailing);
+    size_t pos = (size_t)index;
+    while (trailing-- > 0) {
+        pos = next_pos(n, pos);
+    }
+    return pos > n->value_len ? n->value_len : pos;
+}
+
+static gboolean caret_blink(gpointer data) {
+    Ui *ui = data;
+    ui->caret_on = !ui->caret_on;
+    gtk_widget_queue_draw(ui->widget);
+    return G_SOURCE_CONTINUE;
+}
+
+static void caret_restart(Ui *ui) {
+    ui->caret_on = true;
+    if (ui->caret_timer) {
+        g_source_remove(ui->caret_timer);
+        ui->caret_timer = 0;
+    }
+    gboolean blink = TRUE;
+    gint cycle = 1200;
+    g_object_get(gtk_widget_get_settings(ui->widget), "gtk-cursor-blink", &blink, "gtk-cursor-blink-time", &cycle, NULL);
+    if (ui->focused >= 0 && ui->has_focus && blink && cycle > 1) {
+        ui->caret_timer = g_timeout_add((guint)cycle / 2, caret_blink, ui);
+    }
+    gtk_widget_queue_draw(ui->widget);
+}
+
+static void im_sync(Ui *ui) {
+    bool active = ui->has_focus && ui->focused >= 0;
+    if (active == ui->im_active) {
+        return;
+    }
+    ui->im_active = active;
+    if (active) {
+        gtk_im_context_focus_in(ui->im);
+    } else {
+        gtk_im_context_focus_out(ui->im);
+    }
+}
+
+static void set_focus(Ui *ui, ptrdiff_t idx) {
+    if (idx < 0 && ui->focused < 0) {
+        return;
+    }
+    if (idx != ui->focused) {
+        gtk_im_context_reset(ui->im);
+    }
+    ui->focused = idx;
+    im_sync(ui);
+    caret_restart(ui);
+}
+
+static void input_changed(Ui *ui, Node *n) {
+    input_relayout(ui, n);
+    if (ui->change_handler && n->on_change) {
+        ui->change_handler(n->on_change, n->value);
+    }
+    caret_restart(ui);
+}
+
+static bool input_reserve(Node *n, size_t extra) {
+    size_t need = n->value_len + extra + 1;
+    if (need <= n->value_cap) {
+        return true;
+    }
+    size_t cap = n->value_cap > 16 ? n->value_cap : 16;
+    while (cap < need) {
+        cap *= 2;
+    }
+    char *value = realloc(n->value, cap);
+    if (!value) {
+        return false;
+    }
+    n->value = value;
+    n->value_cap = cap;
+    return true;
+}
+
+static void input_insert(Ui *ui, Node *n, const char *s, size_t len) {
+    if (len == 0 || !input_reserve(n, len)) {
+        return;
+    }
+    memmove(n->value + n->caret + len, n->value + n->caret, n->value_len - n->caret + 1);
+    memcpy(n->value + n->caret, s, len);
+    n->value_len += len;
+    n->caret += len;
+    input_changed(ui, n);
+}
+
+// Drops control characters; UTF-8 continuation bytes are all >= 0x80, so a byte filter is safe.
+static void input_insert_text(Ui *ui, Node *n, const char *s) {
+    size_t len = strlen(s);
+    char *text = malloc(len + 1);
+    if (!text) {
+        return;
+    }
+    size_t out = 0;
+    for (size_t i = 0; i < len; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (c >= 0x20 && c != 0x7F) {
+            text[out++] = (char)c;
+        }
+    }
+    input_insert(ui, n, text, out);
+    free(text);
+}
+
+static void input_erase(Ui *ui, Node *n, size_t from, size_t to) {
+    if (from >= to) {
+        return;
+    }
+    memmove(n->value + from, n->value + to, n->value_len - to + 1);
+    n->value_len -= to - from;
+    n->caret = from;
+    input_changed(ui, n);
+}
+
+static void input_move(Ui *ui, Node *n, size_t caret) {
+    n->caret = caret;
+    caret_restart(ui);
+}
+
+static void input_paste(Ui *ui, Node *n) {
+    gchar *text = gtk_clipboard_wait_for_text(gtk_widget_get_clipboard(ui->widget, GDK_SELECTION_CLIPBOARD));
+    if (text && g_utf8_validate(text, -1, NULL)) {
+        input_insert_text(ui, n, text);
+    }
+    g_free(text);
+}
+
+static void im_commit(GtkIMContext *im, const char *str, gpointer data) {
+    (void)im;
+    Ui *ui = data;
+    if (ui->focused >= 0 && str) {
+        input_insert_text(ui, &ui->nodes[ui->focused], str);
+    }
+}
+
+// Layout
+
+static float content_pref_width(const Ui *ui, const Node *n);
+
+static float pref_width(const Ui *ui, const Node *n) {
+    const Style *s = &n->style;
+    float width = s->width > 0 ? s->width : content_pref_width(ui, n) + inset_x(s);
+    return maxf(clamp_size(width, s->min_width, s->max_width), 0);
+}
+
+static float content_pref_width(const Ui *ui, const Node *n) {
+    if (n->kind == ELEMENT_INPUT) {
+        return INPUT_WIDTH;
+    }
+    if (n->kind == ELEMENT_VULKAN) {
+        return VULKAN_WIDTH;
+    }
+    if (n->kind == ELEMENT_BUTTON || n->kind == ELEMENT_TEXT) {
+        return n->text_width;
+    }
+    float widest = 0;
+    float line = 0;
+    for (size_t i = 0; i < n->children_len; i++) {
+        const Node *c = &ui->nodes[n->children[i]];
+        float outer = c->style.margin_left + pref_width(ui, c) + c->style.margin_right;
+        if (c->style.display == DISPLAY_BLOCK) {
+            widest = maxf(widest, maxf(line, outer));
+            line = 0;
+        } else {
+            line += outer;
+        }
+    }
+    return maxf(widest, line);
+}
+
+static void shape_node(Node *n) {
+    const Style *s = &n->style;
+    float width = n->width;
+    float height = n->height;
+    float border = minf(maxf(s->border_size, 0), minf(width, height) / 2);
+
+    n->content = rect(border + s->padding_left, border + s->padding_top,
+                      width - border - s->padding_right, height - border - s->padding_bottom);
+    float content_h = n->content.bottom - n->content.top;
+
+    if (n->kind == ELEMENT_BUTTON || n->kind == ELEMENT_INPUT) {
+        n->baseline = n->content.top + (content_h - n->text_height) / 2 + n->text_baseline;
+    } else if (n->kind == ELEMENT_TEXT) {
+        n->baseline = n->content.top + n->text_baseline;
+    } else {
+        n->baseline = height + s->margin_bottom;
+    }
+
+    n->radii = fit_radii((Radii){
+        s->border_radius_top_left, s->border_radius_top_right,
+        s->border_radius_bottom_right, s->border_radius_bottom_left,
+    }, width, height);
+
+    if (border > 0) {
+        float half = border / 2;
+        n->border_radii = fit_radii((Radii){
+            n->radii.top_left - half, n->radii.top_right - half,
+            n->radii.bottom_right - half, n->radii.bottom_left - half,
+        }, width - border, height - border);
+    }
+    n->border_width = border;
+}
+
+static float flow(Ui *ui, const size_t *kids, size_t len, float available);
+
+static void size_node(Ui *ui, Node *n, float available) {
+    const Style *s = &n->style;
+
+    float width = s->width;
+    if (width <= 0) {
+        float fill = available - s->margin_left - s->margin_right;
+        if (s->display == DISPLAY_BLOCK) {
+            width = fill;
+        } else if (is_container(n)) {
+            width = minf(content_pref_width(ui, n) + inset_x(s), maxf(fill, 0));
+        } else {
+            width = content_pref_width(ui, n) + inset_x(s);
+        }
+    }
+    n->width = maxf(clamp_size(width, s->min_width, s->max_width), 0);
+
+    float content_h = n->text_height;
+    if (is_container(n)) {
+        content_h = flow(ui, n->children, n->children_len, maxf(n->width - inset_x(s), 0));
+    }
+    float height = s->height > 0 ? s->height : content_h + inset_y(s);
+    n->height = maxf(clamp_size(height, s->min_height, s->max_height), 0);
+
+    shape_node(n);
+}
+
+static float flush_line(Ui *ui, const size_t *kids, size_t first, size_t end, float y) {
+    float ascent = 0;
+    for (size_t i = first; i < end; i++) {
+        const Node *n = &ui->nodes[kids[i]];
+        if (!is_container(n)) {
+            ascent = maxf(ascent, n->style.margin_top + n->baseline);
+        }
+    }
+
+    float line_height = 0;
+    for (size_t i = first; i < end; i++) {
+        Node *n = &ui->nodes[kids[i]];
+        float offset = is_container(n) ? 0 : ascent - (n->style.margin_top + n->baseline);
+        n->y = y + offset + n->style.margin_top;
+        line_height = maxf(line_height, offset + n->style.margin_top + n->height + n->style.margin_bottom);
+    }
+    return line_height;
+}
+
+static float flow(Ui *ui, const size_t *kids, size_t len, float available) {
+    float x = 0;
+    float y = 0;
+    size_t line_first = 0;
+
+    for (size_t i = 0; i < len; i++) {
+        Node *n = &ui->nodes[kids[i]];
+        const Style *s = &n->style;
+        size_node(ui, n, available);
+
+        if (s->display == DISPLAY_BLOCK) {
+            y += flush_line(ui, kids, line_first, i, y);
+            n->x = s->margin_left;
+            n->y = y + s->margin_top;
+            y += s->margin_top + n->height + s->margin_bottom;
+            x = 0;
+            line_first = i + 1;
+            continue;
+        }
+
+        float outer = s->margin_left + n->width + s->margin_right;
+        if (i > line_first && x + outer > available) {
+            y += flush_line(ui, kids, line_first, i, y);
+            x = 0;
+            line_first = i;
+        }
+        n->x = x + s->margin_left;
+        x += outer;
+    }
+    return y + flush_line(ui, kids, line_first, len, y);
+}
+
+static void place_node(Ui *ui, Node *n, float left, float top) {
+    n->rect = rect(left, top, left + n->width, top + n->height);
+    for (size_t i = 0; i < n->children_len; i++) {
+        Node *c = &ui->nodes[n->children[i]];
+        place_node(ui, c, n->rect.left + n->content.left + c->x, n->rect.top + n->content.top + c->y);
+    }
+}
+
+static void layout(Ui *ui, float client_width) {
+    float available = maxf(client_width - ui->pad_left - ui->pad_right, 0);
+    flow(ui, ui->roots, ui->roots_len, available);
+    for (size_t i = 0; i < ui->roots_len; i++) {
+        Node *n = &ui->nodes[ui->roots[i]];
+        place_node(ui, n, ui->pad_left + n->x, ui->pad_top + n->y);
+    }
+}
+
+static float client_width(Ui *ui) {
+    return (float)gtk_widget_get_allocated_width(ui->widget);
+}
+
+static void sort_by_z(Ui *ui) {
+    for (size_t i = 1; i < ui->nodes_len; i++) {
+        size_t idx = ui->order[i];
+        int32_t z = ui->nodes[idx].style.z_index;
+        size_t j = i;
+        while (j > 0 && ui->nodes[ui->order[j - 1]].style.z_index > z) {
+            ui->order[j] = ui->order[j - 1];
+            j--;
+        }
+        ui->order[j] = idx;
+    }
+}
+
+static size_t count_elements(const Element *elements, size_t len) {
+    size_t total = len;
+    for (size_t i = 0; i < len; i++) {
+        total += count_elements(elements[i].children, elements[i].children_len);
+    }
+    return total;
+}
+
+static uint8_t hover_effect(const Style *a, const Style *b) {
+    uint8_t effect = 0;
+    if (a->background_color != b->background_color || a->color != b->color || a->border_color != b->border_color) {
+        effect |= HOVER_PAINT;
+    }
+    if (a->z_index != b->z_index) {
+        effect |= HOVER_Z;
+    }
+    if (a->cursor != b->cursor) {
+        effect |= HOVER_CURSOR;
+    }
+    Style rest = *b;
+    rest.background_color = a->background_color;
+    rest.color = a->color;
+    rest.border_color = a->border_color;
+    rest.z_index = a->z_index;
+    rest.cursor = a->cursor;
+    if (memcmp(&rest, a, sizeof(rest)) != 0) {
+        effect |= HOVER_LAYOUT;
+    }
+    return effect;
+}
+
+static bool add_elements(Ui *ui, const Element *elements, size_t len, size_t *out, ptrdiff_t parent) {
+    for (size_t i = 0; i < len; i++) {
+        const Element *e = &elements[i];
+        size_t idx = ui->nodes_len++;
+        Node *n = &ui->nodes[idx];
+        out[i] = idx;
+        n->kind = e->kind;
+        n->style = e->style;
+        n->parent = parent;
+        n->end = idx + 1;
+        if (e->has_hover) {
+            n->other = e->hover;
+            n->hover_effect = hover_effect(&e->style, &e->hover);
+        }
+        if (n->hover_effect || n->style.cursor != CURSOR_AUTO || n->kind == ELEMENT_INPUT) {
+            ui->track = true;
+        }
+
+        if (e->kind == ELEMENT_BUTTON) {
+            init_button(ui, n, &e->button);
+            continue;
+        }
+        if (e->kind == ELEMENT_INPUT) {
+            init_input(ui, n, &e->input);
+            continue;
+        }
+        if (e->kind == ELEMENT_TEXT) {
+            init_text(ui, n, &e->text);
+            continue;
+        }
+        if (e->kind == ELEMENT_VULKAN) {
+            n->text_height = VULKAN_HEIGHT;
+            n->vk = vkview_create(&e->scene);
+            n->vk_start = g_get_monotonic_time();
+            n->on_frame = e->scene.on_frame;
+            continue;
+        }
+        if (e->children_len > 0) {
+            n->children = calloc(e->children_len, sizeof(*n->children));
+            if (!n->children) {
+                return false;
+            }
+            n->children_len = e->children_len;
+            if (!add_elements(ui, e->children, e->children_len, n->children, (ptrdiff_t)idx)) {
+                return false;
+            }
+            n->end = ui->nodes_len;
+        }
+    }
+    return true;
+}
+
+static void draw_input(Ui *ui, cairo_t *cr, Node *n) {
+    const Style *s = &n->style;
+    float text_top = n->content.top + ((n->content.bottom - n->content.top) - n->text_height) / 2;
+    bool focused = ui->focused >= 0 && &ui->nodes[ui->focused] == n;
+
+    if (focused) {
+        input_scroll(n);
+    } else {
+        n->scroll = 0;
+    }
+    cairo_save(cr);
+    cairo_rectangle(cr, n->content.left, n->content.top,
+                    n->content.right - n->content.left, n->content.bottom - n->content.top);
+    cairo_clip(cr);
+
+    if (n->value_len == 0 && n->placeholder && visible(s->color)) {
+        set_color(cr, s->color, 0.5f);
+        cairo_move_to(cr, n->content.left, text_top);
+        pango_cairo_show_layout(cr, n->placeholder);
+    } else if (n->text && visible(s->color)) {
+        set_color(cr, s->color, 1);
+        cairo_move_to(cr, n->content.left - n->scroll, text_top);
+        pango_cairo_show_layout(cr, n->text);
+    }
+
+    if (focused) {
+        float x = n->content.left - n->scroll + caret_x(n);
+        GdkRectangle area = {
+            (int)(n->rect.left + x), (int)(n->rect.top + text_top), (int)CARET_WIDTH, (int)n->text_height,
+        };
+        gtk_im_context_set_cursor_location(ui->im, &area);
+        if (ui->has_focus && ui->caret_on) {
+            set_color(cr, s->color, 1);
+            cairo_rectangle(cr, x, text_top, CARET_WIDTH, n->text_height);
+            cairo_fill(cr);
+        }
+    }
+
+    cairo_restore(cr);
+}
+
+static void draw_vulkan(Ui *ui, cairo_t *cr, Node *n) {
+    float cw = n->content.right - n->content.left;
+    float ch = n->content.bottom - n->content.top;
+    int scale = gtk_widget_get_scale_factor(ui->widget);
+    int pw = (int)(cw * (float)scale + 0.5f);
+    int ph = (int)(ch * (float)scale + 0.5f);
+    if (!n->vk || pw <= 0 || ph <= 0) {
+        return;
+    }
+    if (!n->frame || cairo_image_surface_get_width(n->frame) != pw || cairo_image_surface_get_height(n->frame) != ph) {
+        if (n->frame) {
+            cairo_surface_destroy(n->frame);
+        }
+        n->frame = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, pw, ph);
+        cairo_surface_set_device_scale(n->frame, scale, scale);
+    }
+    if (cairo_surface_status(n->frame) != CAIRO_STATUS_SUCCESS) {
+        return;
+    }
+    cairo_surface_flush(n->frame);
+    double seconds = (double)(g_get_monotonic_time() - n->vk_start) / G_USEC_PER_SEC;
+    if (!vkview_render(n->vk, pw, ph, seconds, n->style.background_color, cairo_image_surface_get_data(n->frame),
+                       cairo_image_surface_get_stride(n->frame))) {
+        return;
+    }
+    cairo_surface_mark_dirty(n->frame);
+    if (n->on_frame && ui->handler) {
+        ui->handler(n->on_frame);
+    }
+
+    // Clip to the rounded shape too, so BorderRadius works on the 3D view.
+    rounded_rect(cr, rect(0, 0, n->width, n->height), n->radii);
+    cairo_clip(cr);
+    cairo_rectangle(cr, n->content.left, n->content.top, cw, ch);
+    cairo_clip(cr);
+    cairo_set_source_surface(cr, n->frame, n->content.left, n->content.top);
+    cairo_paint(cr);
+}
+
+static void draw_node(Ui *ui, cairo_t *cr, Node *n) {
+    const Style *s = &n->style;
+
+    cairo_save(cr);
+    cairo_translate(cr, n->rect.left, n->rect.top);
+
+    if (visible(s->background_color)) {
+        rounded_rect(cr, rect(0, 0, n->width, n->height), n->radii);
+        set_color(cr, s->background_color, 1);
+        cairo_fill(cr);
+    }
+    if (n->border_width > 0 && visible(s->border_color)) {
+        float half = n->border_width / 2;
+        rounded_rect(cr, rect(half, half, n->width - half, n->height - half), n->border_radii);
+        set_color(cr, s->border_color, 1);
+        cairo_set_line_width(cr, n->border_width);
+        cairo_stroke(cr);
+    }
+    if ((n->kind == ELEMENT_BUTTON || n->kind == ELEMENT_TEXT) && n->text && visible(s->color)) {
+        float cw = n->content.right - n->content.left;
+        float ch = n->content.bottom - n->content.top;
+        float x = n->content.left;
+        float y = n->content.top;
+        if (n->kind == ELEMENT_BUTTON) {
+            x += (cw - n->text_width) / 2;
+            y += (ch - n->text_height) / 2;
+        }
+        cairo_rectangle(cr, n->content.left, n->content.top, cw, ch);
+        cairo_clip(cr);
+        set_color(cr, s->color, 1);
+        cairo_move_to(cr, x, y);
+        pango_cairo_show_layout(cr, n->text);
+    }
+    if (n->kind == ELEMENT_INPUT) {
+        draw_input(ui, cr, n);
+    }
+    if (n->kind == ELEMENT_VULKAN) {
+        draw_vulkan(ui, cr, n);
+    }
+    cairo_restore(cr);
+}
+
+static ptrdiff_t hit_test(Ui *ui, float x, float y) {
+    for (size_t i = ui->nodes_len; i-- > 0;) {
+        size_t idx = ui->order[i];
+        const Node *n = &ui->nodes[idx];
+        if (x < n->rect.left || x >= n->rect.right || y < n->rect.top || y >= n->rect.bottom) {
+            continue;
+        }
+        rounded_rect(ui->probe, rect(0, 0, n->width, n->height), n->radii);
+        if (cairo_in_fill(ui->probe, x - n->rect.left, y - n->rect.top)) {
+            return (ptrdiff_t)idx;
+        }
+    }
+    return -1;
+}
+
+static Cursor cursor_at(const Ui *ui, ptrdiff_t idx) {
+    for (ptrdiff_t i = idx; i >= 0; i = ui->nodes[i].parent) {
+        const Node *n = &ui->nodes[i];
+        if (n->style.cursor != CURSOR_AUTO) {
+            return n->style.cursor;
+        }
+        if (n->kind == ELEMENT_INPUT) {
+            return CURSOR_TEXT;
+        }
+    }
+    return ui->app_cursor;
+}
+
+static const char *cursor_name(Cursor c) {
+    switch (c) {
+    case CURSOR_AUTO:
+    case CURSOR_DEFAULT:     return NULL;
+    case CURSOR_POINTER:     return "pointer";
+    case CURSOR_TEXT:        return "text";
+    case CURSOR_MOVE:        return "move";
+    case CURSOR_NOT_ALLOWED: return "not-allowed";
+    case CURSOR_WAIT:        return "wait";
+    case CURSOR_PROGRESS:    return "progress";
+    case CURSOR_CROSSHAIR:   return "crosshair";
+    case CURSOR_HELP:        return "help";
+    case CURSOR_EW_RESIZE:   return "ew-resize";
+    case CURSOR_NS_RESIZE:   return "ns-resize";
+    case CURSOR_NWSE_RESIZE: return "nwse-resize";
+    case CURSOR_NESW_RESIZE: return "nesw-resize";
+    case CURSOR_NONE:        return "none";
+    }
+    return NULL;
+}
+
+static void apply_cursor(Ui *ui) {
+    GdkWindow *window = gtk_widget_get_window(ui->widget);
+    if (!window) {
+        return;
+    }
+    const char *name = cursor_name(ui->cursor_kind);
+    GdkCursor *cursor = name ? gdk_cursor_new_from_name(gdk_window_get_display(window), name) : NULL;
+    gdk_window_set_cursor(window, cursor);
+    if (cursor) {
+        g_object_unref(cursor);
+    }
+}
+
+static uint8_t set_hovered(Ui *ui, size_t idx, bool on) {
+    Node *n = &ui->nodes[idx];
+    if (!n->hover_effect || n->hovered == on) {
+        return 0;
+    }
+    Style tmp = n->style;
+    n->style = n->other;
+    n->other = tmp;
+    n->hovered = on;
+    return n->hover_effect;
+}
+
+static bool in_subtree(const Ui *ui, ptrdiff_t root, ptrdiff_t idx) {
+    return idx >= root && (size_t)idx < ui->nodes[root].end;
+}
+
+static void set_hot(Ui *ui, ptrdiff_t hot) {
+    if (hot == ui->hot) {
+        return;
+    }
+    ptrdiff_t old = ui->hot;
+    ui->hot = hot;
+    uint8_t effect = 0;
+    for (ptrdiff_t i = old; i >= 0 && !in_subtree(ui, i, hot); i = ui->nodes[i].parent) {
+        effect |= set_hovered(ui, (size_t)i, false);
+    }
+    for (ptrdiff_t i = hot; i >= 0 && !in_subtree(ui, i, old); i = ui->nodes[i].parent) {
+        effect |= set_hovered(ui, (size_t)i, true);
+    }
+
+    if (effect & HOVER_Z) {
+        sort_by_z(ui);
+    }
+    if (effect & HOVER_LAYOUT) {
+        ui->dirty = true;
+    }
+    if (effect & (HOVER_PAINT | HOVER_LAYOUT | HOVER_Z)) {
+        gtk_widget_queue_draw(ui->widget);
+    }
+
+    Cursor c = cursor_at(ui, hot);
+    if (c != ui->cursor_kind) {
+        ui->cursor_kind = c;
+        apply_cursor(ui);
+    }
+}
+
+static void free_nodes(Ui *ui) {
+    for (size_t i = 0; i < ui->nodes_len; i++) {
+        Node *n = &ui->nodes[i];
+        if (n->text) {
+            g_object_unref(n->text);
+        }
+        if (n->placeholder) {
+            g_object_unref(n->placeholder);
+        }
+        if (n->frame) {
+            cairo_surface_destroy(n->frame);
+        }
+        vkview_destroy(n->vk);
+        free(n->children);
+        free(n->value);
+    }
+    free(ui->nodes);
+    free(ui->order);
+    free(ui->roots);
+    ui->nodes = NULL;
+    ui->order = NULL;
+    ui->roots = NULL;
+    ui->nodes_len = 0;
+    ui->roots_len = 0;
+}
+
+// Redraws on display frames, skipping some when the app caps its FPS.
+static gboolean vulkan_tick(GtkWidget *widget, GdkFrameClock *clock, gpointer data) {
+    Ui *ui = data;
+    if (ui->fps > 0) {
+        gint64 now = gdk_frame_clock_get_frame_time(clock);
+        gint64 interval = G_USEC_PER_SEC / ui->fps;
+        if (now < ui->next_frame - 1000) {
+            return G_SOURCE_CONTINUE;
+        }
+        // Keep a steady cadence, but resync after a stall instead of bursting to catch up.
+        ui->next_frame = ui->next_frame + interval < now - interval ? now + interval : ui->next_frame + interval;
+    }
+    gtk_widget_queue_draw(widget);
+    return G_SOURCE_CONTINUE;
+}
+
+// Vulkan views animate, so redraw on every frame while one is on screen.
+static void sync_vulkan_tick(Ui *ui) {
+    bool any = false;
+    for (size_t i = 0; i < ui->nodes_len && !any; i++) {
+        any = ui->nodes[i].vk != NULL;
+    }
+    if (any && !ui->vk_tick) {
+        ui->vk_tick = gtk_widget_add_tick_callback(ui->widget, vulkan_tick, ui, NULL);
+    } else if (!any && ui->vk_tick) {
+        gtk_widget_remove_tick_callback(ui->widget, ui->vk_tick);
+        ui->vk_tick = 0;
+    }
+}
+
+// Copies everything it needs out of elements, so the caller may free them afterwards.
+static bool build_nodes(Ui *ui, const Element *elements, size_t len) {
+    ui->track = ui->app_cursor != CURSOR_AUTO;
+    size_t total = count_elements(elements, len);
+    if (total > 0) {
+        ui->nodes = calloc(total, sizeof(*ui->nodes));
+        ui->order = calloc(total, sizeof(*ui->order));
+        ui->roots = calloc(len, sizeof(*ui->roots));
+        if (!ui->nodes || !ui->order || !ui->roots || !add_elements(ui, elements, len, ui->roots, -1)) {
+            return false;
+        }
+        ui->roots_len = len;
+        for (size_t i = 0; i < total; i++) {
+            ui->order[i] = i;
+        }
+        sort_by_z(ui);
+        layout(ui, client_width(ui));
+    }
+    ui->cursor_kind = cursor_at(ui, -1);
+    sync_vulkan_tick(ui);
+    return true;
+}
+
+Ui *ui_create(GtkWidget *widget, const App *app, AsyncHandler handler, ChangeHandler change_handler) {
+    Ui *ui = calloc(1, sizeof(*ui));
+    if (!ui) {
+        return NULL;
+    }
+    ui->widget = widget;
+    ui->handler = handler;
+    ui->change_handler = change_handler;
+    ui->pressed = -1;
+    ui->hot = -1;
+    ui->focused = -1;
+    ui->background = app->style.background_color;
+    ui->pad_left = app->style.padding_left;
+    ui->pad_top = app->style.padding_top;
+    ui->pad_right = app->style.padding_right;
+
+    ui->im = gtk_im_multicontext_new();
+    g_signal_connect(ui->im, "commit", G_CALLBACK(im_commit), ui);
+
+    cairo_surface_t *surface = cairo_image_surface_create(CAIRO_FORMAT_A8, 1, 1);
+    ui->probe = cairo_create(surface);
+    cairo_surface_destroy(surface);
+
+    PangoLayout *probe = text_layout(ui, "Ag", 2);
+    float width;
+    measure_text(probe, &width, &ui->line_height, &ui->line_baseline);
+    g_object_unref(probe);
+
+    ui->app_cursor = app->style.cursor;
+    ui->fps = app->fps > 0 ? app->fps : 0;
+    if (!build_nodes(ui, app->children, app->children_len)) {
+        ui_destroy(ui);
+        return NULL;
+    }
+    return ui;
+}
+
+void ui_set_root(Ui *ui, const Element *children, size_t len) {
+    set_focus(ui, -1);
+    ui->pressed = -1;
+    ui->hot = -1;
+    free_nodes(ui);
+    if (!build_nodes(ui, children, len)) {
+        free_nodes(ui);
+        fprintf(stderr, "gui: sem memória para trocar de página\n");
+    }
+    apply_cursor(ui);
+    gtk_widget_queue_draw(ui->widget);
+}
+
+void ui_destroy(Ui *ui) {
+    if (!ui) {
+        return;
+    }
+    if (ui->caret_timer) {
+        g_source_remove(ui->caret_timer);
+    }
+    free_nodes(ui);
+
+    if (ui->im) {
+        gtk_im_context_set_client_window(ui->im, NULL);
+        g_object_unref(ui->im);
+    }
+    if (ui->probe) {
+        cairo_destroy(ui->probe);
+    }
+    free(ui);
+}
+
+void ui_realize(Ui *ui) {
+    gtk_im_context_set_client_window(ui->im, gtk_widget_get_window(ui->widget));
+    apply_cursor(ui);
+}
+
+void ui_paint(Ui *ui, cairo_t *cr) {
+    if (ui->dirty) {
+        ui->dirty = false;
+        layout(ui, client_width(ui));
+    }
+    // The window's theme background is already painted below; blend the app color over it.
+    if (visible(ui->background)) {
+        set_color(cr, ui->background, 1);
+        cairo_paint(cr);
+    }
+    for (size_t i = 0; i < ui->nodes_len; i++) {
+        draw_node(ui, cr, &ui->nodes[ui->order[i]]);
+    }
+}
+
+void ui_resize(Ui *ui, int width) {
+    layout(ui, (float)width);
+}
+
+void ui_mouse_down(Ui *ui, float x, float y) {
+    ptrdiff_t hit = hit_test(ui, x, y);
+    if (hit >= 0 && ui->nodes[hit].kind == ELEMENT_INPUT) {
+        Node *n = &ui->nodes[hit];
+        n->caret = input_hit(n, x);
+        set_focus(ui, hit);
+    } else {
+        set_focus(ui, -1);
+    }
+
+    if (hit < 0 || !ui->nodes[hit].on_click) {
+        return;
+    }
+    ui->pressed = hit;
+}
+
+void ui_mouse_up(Ui *ui, float x, float y) {
+    ptrdiff_t pressed = ui->pressed;
+    if (pressed < 0) {
+        return;
+    }
+    ui->pressed = -1;
+    if (hit_test(ui, x, y) == pressed && ui->handler) {
+        ui->handler(ui->nodes[pressed].on_click);
+    }
+}
+
+void ui_cancel_press(Ui *ui) {
+    ui->pressed = -1;
+}
+
+void ui_set_text(Ui *ui, uintptr_t id, const char *text, size_t len) {
+    if (id >= ui->nodes_len || ui->nodes[id].kind != ELEMENT_TEXT) {
+        return;
+    }
+    Node *n = &ui->nodes[id];
+    float width = n->text_width;
+    float height = n->text_height;
+    set_text(ui, n, text, len);
+    if (n->text_width != width || n->text_height != height) {
+        ui->dirty = true;
+    } else {
+        shape_node(n);
+    }
+    gtk_widget_queue_draw(ui->widget);
+}
+
+bool ui_key_press(Ui *ui, GdkEventKey *e) {
+    if (ui->focused < 0) {
+        return false;
+    }
+    Node *n = &ui->nodes[ui->focused];
+    if ((e->state & GDK_CONTROL_MASK) && gdk_keyval_to_lower(e->keyval) == GDK_KEY_v) {
+        input_paste(ui, n);
+        return true;
+    }
+    if (gtk_im_context_filter_keypress(ui->im, e)) {
+        return true;
+    }
+    switch (e->keyval) {
+    case GDK_KEY_BackSpace:
+        input_erase(ui, n, prev_pos(n, n->caret), n->caret);
+        return true;
+    case GDK_KEY_Left:
+    case GDK_KEY_KP_Left:
+        input_move(ui, n, prev_pos(n, n->caret));
+        return true;
+    case GDK_KEY_Right:
+    case GDK_KEY_KP_Right:
+        input_move(ui, n, next_pos(n, n->caret));
+        return true;
+    case GDK_KEY_Home:
+    case GDK_KEY_KP_Home:
+        input_move(ui, n, 0);
+        return true;
+    case GDK_KEY_End:
+    case GDK_KEY_KP_End:
+        input_move(ui, n, n->value_len);
+        return true;
+    case GDK_KEY_Delete:
+    case GDK_KEY_KP_Delete:
+        input_erase(ui, n, n->caret, next_pos(n, n->caret));
+        return true;
+    }
+    return false;
+}
+
+bool ui_key_release(Ui *ui, GdkEventKey *e) {
+    return ui->focused >= 0 && gtk_im_context_filter_keypress(ui->im, e);
+}
+
+void ui_window_focus(Ui *ui, bool focused) {
+    ui->has_focus = focused;
+    im_sync(ui);
+    caret_restart(ui);
+}
+
+void ui_mouse_move(Ui *ui, float x, float y) {
+    if (!ui->track) {
+        return;
+    }
+    set_hot(ui, hit_test(ui, x, y));
+}
+
+void ui_mouse_leave(Ui *ui) {
+    set_hot(ui, -1);
+}
+
+void ui_instance(Ui *ui, uint64_t id, int32_t op, const float *position, int32_t animation) {
+    for (size_t i = 0; i < ui->nodes_len; i++) {
+        if (ui->nodes[i].vk) {
+            vkview_instance(ui->nodes[i].vk, id, op, position, animation);
+        }
+    }
+}
+
+bool ui_view_apply(Ui *ui, uint64_t view_id, const Scene *additions) {
+    for (size_t i = 0; i < ui->nodes_len; i++) {
+        if (ui->nodes[i].vk && vkview_apply(ui->nodes[i].vk, view_id, additions)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void ui_set_camera(Ui *ui, uint64_t id, const SceneCamera *camera) {
+    for (size_t i = 0; i < ui->nodes_len; i++) {
+        if (ui->nodes[i].vk) {
+            vkview_set_camera(ui->nodes[i].vk, id, camera);
+        }
+    }
+}
+
+bool ui_input_focused(Ui *ui) {
+    return ui->focused >= 0;
+}
+
+void ui_restore_cursor(Ui *ui) {
+    apply_cursor(ui);
+}
