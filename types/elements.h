@@ -8,6 +8,7 @@
 #include "types/buttons.h"
 #include "types/inputs.h"
 #include "types/texts.h"
+#include "types/scene.h"
 
 typedef enum {
     ELEMENT_DIV,
@@ -19,6 +20,7 @@ typedef enum {
     ELEMENT_BUTTON,
     ELEMENT_INPUT,
     ELEMENT_TEXT,
+    ELEMENT_VULKAN,
 } ElementKind;
 
 typedef struct Element {
@@ -29,6 +31,7 @@ typedef struct Element {
     Button          button;
     Input           input;
     Text            text;
+    Scene           scene;
     struct Element *children;
     size_t          children_len;
 } Element;
