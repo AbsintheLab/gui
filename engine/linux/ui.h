@@ -1,0 +1,31 @@
+#pragma once
+#ifndef ENGINE_LINUX_UI_H
+#define ENGINE_LINUX_UI_H
+
+#include <gtk/gtk.h>
+#include "types/app.h"
+
+typedef struct Ui Ui;
+
+Ui  *ui_create(GtkWidget *widget, const App *app, AsyncHandler handler, ChangeHandler change_handler);
+void ui_destroy(Ui *ui);
+void ui_set_root(Ui *ui, const Element *children, size_t len);
+void ui_realize(Ui *ui);
+void ui_paint(Ui *ui, cairo_t *cr);
+void ui_resize(Ui *ui, int width);
+void ui_mouse_down(Ui *ui, float x, float y);
+void ui_mouse_up(Ui *ui, float x, float y);
+void ui_cancel_press(Ui *ui);
+void ui_mouse_move(Ui *ui, float x, float y);
+void ui_mouse_leave(Ui *ui);
+bool ui_key_press(Ui *ui, GdkEventKey *e);
+bool ui_key_release(Ui *ui, GdkEventKey *e);
+bool ui_input_focused(Ui *ui);
+void ui_restore_cursor(Ui *ui);
+void ui_window_focus(Ui *ui, bool focused);
+void ui_set_text(Ui *ui, uintptr_t id, const char *text, size_t len);
+void ui_instance(Ui *ui, uint64_t id, int32_t op, const float *position, int32_t animation);
+bool ui_view_apply(Ui *ui, uint64_t view_id, const Scene *additions);
+void ui_set_camera(Ui *ui, uint64_t id, const SceneCamera *camera);
+
+#endif
