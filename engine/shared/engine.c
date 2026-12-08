@@ -2,6 +2,8 @@
 
 static AsyncHandler  async_handler;
 static ChangeHandler change_handler;
+static KeyHandler    key_handler;
+static MouseHandler  mouse_handler;
 
 void engine_set_async_handler(AsyncHandler handler) {
     async_handler = handler;
@@ -17,4 +19,28 @@ void engine_set_change_handler(ChangeHandler handler) {
 
 ChangeHandler engine_change_handler(void) {
     return change_handler;
+}
+
+void engine_set_key_handler(KeyHandler handler) {
+    key_handler = handler;
+}
+
+KeyHandler engine_key_handler(void) {
+    return key_handler;
+}
+
+void engine_key(const char *key, bool down) {
+    if (key_handler && (key || !down)) {
+        key_handler(key, down);
+    }
+}
+
+void engine_set_mouse_handler(MouseHandler handler) {
+    mouse_handler = handler;
+}
+
+void engine_mouse(double dx, double dy, bool locked) {
+    if (mouse_handler) {
+        mouse_handler(dx, dy, locked);
+    }
 }
