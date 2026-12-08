@@ -2,6 +2,8 @@ package gui
 
 /*
 #cgo windows CPPFLAGS: -DUNICODE -D_UNICODE -DWIN32_LEAN_AND_MEAN -DCOBJMACROS -D_WIN32_WINNT=0x0A00
+#cgo linux,!android pkg-config: gtk+-3.0
+#cgo linux,!android LDFLAGS: -lm
 
 #include <stdlib.h>
 #include "types/app.h"
@@ -33,8 +35,12 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unsafe"
+
+	"github.com/AbsintheLab/gui/internal/scene"
+	"github.com/AbsintheLab/gui/vulkan"
 )
 
 //go:embed engine types
@@ -48,14 +54,22 @@ var (
 
 type App struct {
 	children
-	c          C.App
-	style      Styles
-	asyncTasks []*AsyncFunc
-	loop       *loop
+	c           C.App
+	style       Styles
+	asyncTasks  []*AsyncFunc
+	loop        *loop
+	pages       map[string]ComponentFunc
+	first       string
+	page        string
+	history     []string
+	mounted     *mounter
+	frame       func(dt float64)
+	pointerLock bool
 }
 
 type children struct {
 	nodes []element
+	app   *App
 }
 
 type element interface {
@@ -99,6 +113,16 @@ type Texts struct {
 	id    uintptr
 }
 
+type Vulkans struct {
+	Style   Styles
+	id      uint64
+	mu      sync.Mutex
+	objects []vulkan.Object
+	frame   func(dt float64)
+}
+
+var vulkanIDs atomic.Uint64
+
 type Styles struct {
 	Display               string
 	Width                 float32
@@ -131,7 +155,9 @@ type Styles struct {
 // Main
 
 func New() *App {
-	return (&App{loop: newLoop()}).SetTitle("app").SetSize(400, 400)
+	a := &App{loop: newLoop()}
+	a.app = a
+	return a.SetTitle("app").SetSize(400, 400)
 }
 
 func (a *App) Do(fn func()) {
@@ -178,6 +204,20 @@ func (a *App) SetMinWidth(width float32) *App {
 
 func (a *App) SetMinHeight(height float32) *App {
 	a.style.MinHeight = height
+	return a
+}
+
+// SetFPS caps how often the window redraws continuously (Vulkan views) and sets
+// the rate of OnFrame. 0, the default, follows the display (60 for OnFrame).
+func (a *App) SetFPS(fps int) *App {
+	a.c.fps = C.int32_t(max(fps, 0))
+	return a
+}
+
+// OnFrame runs fn at the app's FPS while the window is open, with the seconds
+// since the previous run. It runs on the same goroutine as clicks and Async.
+func (a *App) OnFrame(fn func(dt float64)) *App {
+	a.frame = fn
 	return a
 }
 
@@ -234,11 +274,68 @@ func (c *children) Footer(style *Styles) *Containers {
 
 func (c *children) container(kind C.ElementKind, name string, style *Styles) *Containers {
 	el := &Containers{kind: kind, name: name}
+	el.app = c.app
 	if style != nil {
 		el.Style = *style
 	}
 	c.nodes = append(c.nodes, el)
 	return el
+}
+
+// Component
+
+// Container is where elements are added: the App itself or any Div, Section, etc.
+type Container = children
+
+// ComponentFunc builds a reusable piece of UI. State declared inside it is
+// separate for every call, so each instance keeps its own values.
+type ComponentFunc func(c *Container)
+
+func (c *children) Use(components ...ComponentFunc) *Container {
+	for _, component := range components {
+		if component != nil {
+			component(c)
+		}
+	}
+	return c
+}
+
+// Pages
+
+// Page registers a screen. The window opens on "/" or, without it, on the first page registered.
+// Elements added straight to the App show on every page, before the page's own elements.
+func (a *App) Page(path string, page ComponentFunc) *App {
+	if a.pages == nil {
+		a.pages = map[string]ComponentFunc{}
+		a.first = path
+	}
+	a.pages[path] = page
+	return a
+}
+
+// Navigate rebuilds the window with the page at path. State declared inside the page starts over.
+func (a *App) Navigate(path string) {
+	a.loop.post(func() { a.show(path, true) })
+}
+
+// Back returns to the previous page, if there is one.
+func (a *App) Back() {
+	a.loop.post(func() {
+		if len(a.history) == 0 {
+			return
+		}
+		prev := a.history[len(a.history)-1]
+		a.history = a.history[:len(a.history)-1]
+		a.show(prev, false)
+	})
+}
+
+func (c *children) Navigate(path string) {
+	c.app.Navigate(path)
+}
+
+func (c *children) Back() {
+	c.app.Back()
 }
 
 // Button
@@ -296,6 +393,48 @@ func (in *Inputs) Value() string {
 	in.mu.Lock()
 	defer in.mu.Unlock()
 	return in.value
+}
+
+// Vulkan
+
+// Vulkan adds a 3D view rendered with Vulkan. Without a size it is 300x150.
+func (c *children) Vulkan(style *Styles) *Vulkans {
+	v := &Vulkans{id: vulkanIDs.Add(1)}
+	if style != nil {
+		v.Style = *style
+	}
+	c.nodes = append(c.nodes, v)
+	return v
+}
+
+func (v *Vulkans) SetSize(width, height float32) *Vulkans {
+	v.Style.Width = width
+	v.Style.Height = height
+	return v
+}
+
+// OnFrame runs fn after every frame this view draws, with the seconds since the
+// previous run. It only runs while the view is on screen, on the same goroutine as clicks.
+func (v *Vulkans) OnFrame(fn func(dt float64)) *Vulkans {
+	v.frame = fn
+	return v
+}
+
+// Apply adds a camera, lights and instances (Model.Place) to the view, before Start or
+// while it is on screen. A new camera replaces the old one; an instance applied again
+// after Remove comes back. Without a camera or light, defaults are used: the camera
+// frames every instance and one light shines from above.
+func (v *Vulkans) Apply(objects ...vulkan.Object) *Vulkans {
+	scene.Restore(objects)
+	v.mu.Lock()
+	v.objects = append(v.objects, objects...)
+	v.mu.Unlock()
+
+	var s C.Scene
+	release := scene.Mount(unsafe.Pointer(&s), objects)
+	C.engine_view_apply(C.uint64_t(v.id), &s)
+	release()
+	return v
 }
 
 // Text
