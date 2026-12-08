@@ -6,13 +6,18 @@ package gui
 
 extern void guiInvoke(uintptr_t fn_id);
 extern void guiInputChanged(uintptr_t fn_id, char *value);
+extern void guiKey(char *key, bool down);
+extern void guiMouse(double dx, double dy, bool locked);
 */
 import "C"
 import (
 	"fmt"
 	"runtime"
 	"slices"
+	"time"
 	"unsafe"
+
+	"github.com/AbsintheLab/gui/internal/scene"
 )
 
 func (a *App) Start() {
@@ -25,34 +30,140 @@ func (a *App) Start() {
 	}
 	a.c.style = style
 
-	m := &mounter{}
-	defer m.free()
-	a.c.children, a.c.children_len, err = m.children(a.nodes, a.style.textColor(defaultColor))
+	if a.page == "" && len(a.pages) > 0 {
+		a.page = a.first
+		if _, ok := a.pages["/"]; ok {
+			a.page = "/"
+		}
+	}
+	page, err := a.mount()
 	if err != nil {
 		panic("gui: " + err.Error())
 	}
-	defer func() { a.c.children, a.c.children_len = nil, 0 }()
+	a.mounted = page
+	a.c.children, a.c.children_len = page.root, page.rootLen
+
+	// Async tasks live as long as the window, not as long as a page.
+	life := &mounter{}
+	a.c.async_tasks, a.c.async_tasks_len = life.asyncTasks(a.asyncTasks)
 
 	if a.loop == nil {
 		a.loop = newLoop()
 	}
-	a.loop.texts = m.texts
+	a.loop.texts = page.texts
 	running.Store(a.loop)
 	go a.loop.run()
+	if a.frame != nil {
+		go a.frames(&frameFunc{fn: a.frame})
+	}
 	defer func() {
 		running.CompareAndSwap(a.loop, nil)
 		close(a.loop.stop)
+		<-a.loop.done // show may still be swapping pages
+		a.c.children, a.c.children_len = nil, 0
+		a.c.async_tasks, a.c.async_tasks_len = nil, 0
+		a.mounted.free()
+		life.free()
 	}()
 
 	C.engine_set_async_handler(C.AsyncHandler(C.guiInvoke))
 	C.engine_set_change_handler(C.ChangeHandler(C.guiInputChanged))
+	resetKeys()
+	C.engine_set_key_handler(C.KeyHandler(C.guiKey))
+	resetMouse()
+	a.c.pointer_lock = C.bool(a.pointerLock)
+	C.engine_set_mouse_handler(C.MouseHandler(C.guiMouse))
 	C.engine_start(&a.c)
+}
+
+func init() {
+	var s C.Scene
+	var m C.ModelData
+	mine := []uintptr{
+		unsafe.Sizeof(s), unsafe.Offsetof(s.lights), unsafe.Offsetof(s.instances_len), unsafe.Sizeof(C.SceneInstance{}),
+		unsafe.Sizeof(m), unsafe.Offsetof(m.nodes), unsafe.Offsetof(m.bounds_max),
+		unsafe.Sizeof(C.SceneCamera{}), unsafe.Sizeof(C.SceneLight{}), unsafe.Sizeof(C.ModelNode{}),
+		unsafe.Sizeof(C.ModelChannel{}), unsafe.Sizeof(C.ModelAnimation{}),
+		unsafe.Sizeof(C.ModelDraw{}), unsafe.Sizeof(C.ModelTexture{}),
+	}
+	if !slices.Equal(mine, scene.Layout()) {
+		panic("gui: internal/scene foi compilado com headers C antigos (cache do Go desatualizado); rode `go clean -cache` e compile de novo")
+	}
+	scene.OnInstance = func(id uint64, op int32, position [3]float32, animation int32) {
+		p := [3]C.float{C.float(position[0]), C.float(position[1]), C.float(position[2])}
+		C.engine_instance(C.uint64_t(id), C.int32_t(op), &p[0], C.int32_t(animation))
+	}
+	scene.OnCamera = func(id uint64, camera unsafe.Pointer) {
+		C.engine_set_camera(C.uint64_t(id), (*C.SceneCamera)(camera))
+	}
+}
+
+// frames runs the app's OnFrame at its FPS (60 by default) until the window closes.
+func (a *App) frames(f *frameFunc) {
+	fps := int(a.c.fps)
+	if fps <= 0 {
+		fps = 60
+	}
+	t := time.NewTicker(time.Second / time.Duration(fps))
+	defer t.Stop()
+	for {
+		select {
+		case <-t.C:
+			f.tick(a.loop)
+		case <-a.loop.stop:
+			return
+		}
+	}
+}
+
+// mount builds the C tree for the app's own elements followed by the current page.
+func (a *App) mount() (*mounter, error) {
+	nodes := a.nodes
+	if page := a.pages[a.page]; page != nil {
+		c := &children{app: a}
+		page(c)
+		nodes = append(slices.Clip(nodes), c.nodes...)
+	}
+	m := &mounter{}
+	var err error
+	if m.root, m.rootLen, err = m.children(nodes, a.style.textColor(defaultColor)); err != nil {
+		m.free()
+		return nil, err
+	}
+	return m, nil
+}
+
+// show swaps the window to the page at path. It runs on the loop goroutine.
+func (a *App) show(path string, push bool) {
+	if _, ok := a.pages[path]; !ok {
+		panic(fmt.Sprintf("gui: Navigate: página %q não registrada (use app.Page)", path))
+	}
+	prev := a.page
+	a.page = path
+	m, err := a.mount()
+	if err != nil {
+		panic("gui: " + err.Error())
+	}
+	if !C.engine_set_root(m.root, m.rootLen) {
+		a.page = prev
+		m.free()
+		return
+	}
+	if push && prev != path {
+		a.history = append(a.history, prev)
+	}
+	// The engine copied what it needs, so the old page's C memory and callbacks can go.
+	a.mounted.free()
+	a.mounted = m
+	a.loop.texts = m.texts
 }
 
 type mounter struct {
 	release []func()
 	count   uintptr
 	texts   []*Texts
+	root    *C.Element
+	rootLen C.size_t
 }
 
 func (m *mounter) free() {
@@ -98,6 +209,38 @@ func (m *mounter) children(nodes []element, color string) (*C.Element, C.size_t,
 	return arr, C.size_t(len(nodes)), nil
 }
 
+func (m *mounter) asyncTasks(tasks []*AsyncFunc) (*C.AsyncFunc, C.size_t) {
+	if len(tasks) == 0 {
+		return nil, 0
+	}
+	arr := (*C.AsyncFunc)(C.calloc(C.size_t(len(tasks)), C.size_t(unsafe.Sizeof(C.AsyncFunc{}))))
+	m.release = append(m.release, func() { C.free(unsafe.Pointer(arr)) })
+	out := unsafe.Slice(arr, len(tasks))
+	for i, t := range tasks {
+		if t.AwaitEnd && t.fn != nil {
+			out[i].fn_id = m.register(awaitFunc(t.fn))
+		} else {
+			out[i].fn_id = m.callback(t.fn)
+		}
+		if t.AwaitEnd {
+			out[i].await_end = true
+		}
+		if t.Ticks != nil {
+			out[i].ticks_ns = C.int64_t(*t.Ticks)
+		}
+		if len(t.ExecIn) == 0 {
+			continue
+		}
+		times := (*C.int64_t)(C.calloc(C.size_t(len(t.ExecIn)), C.size_t(unsafe.Sizeof(C.int64_t(0)))))
+		m.release = append(m.release, func() { C.free(unsafe.Pointer(times)) })
+		for j, at := range t.ExecIn {
+			unsafe.Slice(times, len(t.ExecIn))[j] = C.int64_t(at.UnixNano())
+		}
+		out[i].exec_in_ns, out[i].exec_in_len = times, C.size_t(len(t.ExecIn))
+	}
+	return arr, C.size_t(len(tasks))
+}
+
 func (c *Containers) mount(e *C.Element, color string, m *mounter) error {
 	if err := c.Style.apply(e, color, "block"); err != nil {
 		return fmt.Errorf("%s: %w", c.name, err)
@@ -126,6 +269,22 @@ func (in *Inputs) mount(e *C.Element, color string, m *mounter) error {
 	e.input.value = m.cstring(in.Value())
 	e.input.placeholder = m.cstring(in.Placeholder)
 	e.input.on_change = m.register(in)
+	return nil
+}
+
+func (v *Vulkans) mount(e *C.Element, color string, m *mounter) error {
+	if err := v.Style.apply(e, color, "inline"); err != nil {
+		return fmt.Errorf("vulkan: %w", err)
+	}
+	e.kind = C.ELEMENT_VULKAN
+	v.mu.Lock()
+	objects := slices.Clone(v.objects)
+	v.mu.Unlock()
+	m.release = append(m.release, scene.Mount(unsafe.Pointer(&e.scene), objects))
+	e.scene.view_id = C.uint64_t(v.id)
+	if v.frame != nil {
+		e.scene.on_frame = m.register(&frameFunc{fn: v.frame})
+	}
 	return nil
 }
 
