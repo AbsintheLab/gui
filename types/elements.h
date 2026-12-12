@@ -9,6 +9,7 @@
 #include "types/inputs.h"
 #include "types/texts.h"
 #include "types/scene.h"
+#include "types/webview.h"
 
 typedef enum {
     ELEMENT_DIV,
@@ -21,6 +22,7 @@ typedef enum {
     ELEMENT_INPUT,
     ELEMENT_TEXT,
     ELEMENT_VULKAN,
+    ELEMENT_WEBVIEW,
 } ElementKind;
 
 typedef struct Element {
@@ -32,6 +34,7 @@ typedef struct Element {
     Input           input;
     Text            text;
     Scene           scene;
+    WebView         webview;
     struct Element *children;
     size_t          children_len;
 } Element;

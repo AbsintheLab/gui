@@ -4,6 +4,7 @@ static AsyncHandler  async_handler;
 static ChangeHandler change_handler;
 static KeyHandler    key_handler;
 static MouseHandler  mouse_handler;
+static WebHandler    web_handler;
 
 void engine_set_async_handler(AsyncHandler handler) {
     async_handler = handler;
@@ -42,5 +43,15 @@ void engine_set_mouse_handler(MouseHandler handler) {
 void engine_mouse(double dx, double dy, bool locked) {
     if (mouse_handler) {
         mouse_handler(dx, dy, locked);
+    }
+}
+
+void engine_set_web_handler(WebHandler handler) {
+    web_handler = handler;
+}
+
+void engine_web_event(uint64_t view_id, int32_t kind, const char *data) {
+    if (web_handler) {
+        web_handler(view_id, kind, data ? data : "");
     }
 }

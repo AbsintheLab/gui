@@ -8,9 +8,11 @@ extern void guiInvoke(uintptr_t fn_id);
 extern void guiInputChanged(uintptr_t fn_id, char *value);
 extern void guiKey(char *key, bool down);
 extern void guiMouse(double dx, double dy, bool locked);
+extern void guiWebEvent(uint64_t view_id, int32_t kind, char *data);
 */
 import "C"
 import (
+	"errors"
 	"fmt"
 	"runtime"
 	"slices"
@@ -18,6 +20,8 @@ import (
 	"unsafe"
 
 	"github.com/AbsintheLab/gui/internal/scene"
+	"github.com/AbsintheLab/gui/internal/sound"
+	"github.com/AbsintheLab/gui/internal/web"
 )
 
 func (a *App) Start() {
@@ -63,6 +67,7 @@ func (a *App) Start() {
 		a.c.children, a.c.children_len = nil, 0
 		a.c.async_tasks, a.c.async_tasks_len = nil, 0
 		a.mounted.free()
+		a.mounted.closeUnused(nil)
 		life.free()
 	}()
 
@@ -73,6 +78,7 @@ func (a *App) Start() {
 	resetMouse()
 	a.c.pointer_lock = C.bool(a.pointerLock)
 	C.engine_set_mouse_handler(C.MouseHandler(C.guiMouse))
+	C.engine_set_web_handler(C.WebHandler(C.guiWebEvent))
 	C.engine_start(&a.c)
 }
 
@@ -95,6 +101,35 @@ func init() {
 	}
 	scene.OnCamera = func(id uint64, camera unsafe.Pointer) {
 		C.engine_set_camera(C.uint64_t(id), (*C.SceneCamera)(camera))
+	}
+
+	if C.WEB_LOAD_URL != web.OpLoadURL || C.WEB_LOAD_HTML != web.OpLoadHTML || C.WEB_RELOAD != web.OpReload ||
+		C.WEB_BACK != web.OpBack || C.WEB_FORWARD != web.OpForward || C.WEB_EVAL != web.OpEval ||
+		C.WEB_ADD_SCRIPT != web.OpAddScript || C.WEB_BRIDGE != web.OpBridge || C.WEB_CLOSE != web.OpClose ||
+		C.WEB_EVENT_MESSAGE != web.EventMessage || C.WEB_EVENT_URL != web.EventURL ||
+		C.WEB_EVENT_CREATED != web.EventCreated {
+		panic("gui: internal/web e os headers C do webview não combinam; rode `go clean -cache` e compile de novo")
+	}
+	if C.AUDIO_PLAY != sound.OpPlay || C.AUDIO_RESUME != sound.OpResume || C.AUDIO_PAUSE != sound.OpPause ||
+		C.AUDIO_STOP != sound.OpStop || C.AUDIO_LOOP != sound.OpLoop || C.AUDIO_VOLUME != sound.OpVolume ||
+		C.AUDIO_CLOSE != sound.OpClose {
+		panic("gui: internal/sound e os headers C do áudio não combinam; rode `go clean -cache` e compile de novo")
+	}
+	sound.OnLoad = func(id uint64, path string, stream bool) error {
+		var msg *C.char
+		if !C.engine_audio_load(C.uint64_t(id), (*C.char)(unsafe.Pointer(unsafe.StringData(path))), C.size_t(len(path)), C.bool(stream), &msg) {
+			return errors.New(C.GoString(msg))
+		}
+		return nil
+	}
+	sound.OnCommand = func(id uint64, op int32, value float32) {
+		C.engine_audio(C.uint64_t(id), C.int32_t(op), C.float(value))
+	}
+	sound.OnPlaying = func(id uint64) bool {
+		return bool(C.engine_audio_playing(C.uint64_t(id)))
+	}
+	web.OnCommand = func(id uint64, op int32, arg string) {
+		C.engine_web(C.uint64_t(id), C.int32_t(op), (*C.char)(unsafe.Pointer(unsafe.StringData(arg))), C.size_t(len(arg)))
 	}
 }
 
@@ -146,6 +181,7 @@ func (a *App) show(path string, push bool) {
 	}
 	if !C.engine_set_root(m.root, m.rootLen) {
 		a.page = prev
+		m.closeUnused(a.mounted)
 		m.free()
 		return
 	}
@@ -154,6 +190,7 @@ func (a *App) show(path string, push bool) {
 	}
 	// The engine copied what it needs, so the old page's C memory and callbacks can go.
 	a.mounted.free()
+	a.mounted.closeUnused(m)
 	a.mounted = m
 	a.loop.texts = m.texts
 }
@@ -162,6 +199,7 @@ type mounter struct {
 	release []func()
 	count   uintptr
 	texts   []*Texts
+	owned   []*web.View
 	root    *C.Element
 	rootLen C.size_t
 }
@@ -171,6 +209,30 @@ func (m *mounter) free() {
 		release()
 	}
 	m.release = nil
+}
+
+// closeUnused closes the browsers this page's elements created for themselves, except those the
+// page in keep still shows.
+func (m *mounter) closeUnused(keep *mounter) {
+	for _, v := range m.owned {
+		if keep == nil || !slices.Contains(keep.owned, v) {
+			v.Close()
+		}
+	}
+	m.owned = nil
+}
+
+func (m *mounter) strings(list []string) (**C.char, C.size_t) {
+	if len(list) == 0 {
+		return nil, 0
+	}
+	arr := (**C.char)(C.calloc(C.size_t(len(list)), C.size_t(unsafe.Sizeof((*C.char)(nil)))))
+	m.release = append(m.release, func() { C.free(unsafe.Pointer(arr)) })
+	out := unsafe.Slice(arr, len(list))
+	for i, s := range list {
+		out[i] = m.cstring(s)
+	}
+	return arr, C.size_t(len(list))
 }
 
 func (m *mounter) cstring(s string) *C.char {
@@ -285,6 +347,35 @@ func (v *Vulkans) mount(e *C.Element, color string, m *mounter) error {
 	if v.frame != nil {
 		e.scene.on_frame = m.register(&frameFunc{fn: v.frame})
 	}
+	return nil
+}
+
+func (w *WebViews) mount(e *C.Element, color string, m *mounter) error {
+	if err := w.Style.apply(e, color, "block"); err != nil {
+		return fmt.Errorf("webview: %w", err)
+	}
+	e.kind = C.ELEMENT_WEBVIEW
+	if w.view == nil {
+		return nil
+	}
+	spec, ok := web.Mount(w.view)
+	if !ok {
+		return nil
+	}
+	if w.owned {
+		m.owned = append(m.owned, w.view)
+	}
+	e.webview.view_id = C.uint64_t(spec.ID)
+	e.webview.version = C.uint64_t(spec.Version)
+	e.webview.url = m.cstring(spec.URL)
+	e.webview.html = m.cstring(spec.HTML)
+	e.webview.scripts, e.webview.scripts_len = m.strings(spec.Scripts)
+	e.webview.bridge = m.cstring(spec.Bridge)
+	e.webview.profile = m.cstring(spec.Options.Profile)
+	e.webview.private_mode = C.bool(spec.Options.Private)
+	e.webview.user_agent = m.cstring(spec.Options.UserAgent)
+	e.webview.dev_tools = C.bool(spec.Options.DevTools)
+	e.webview.allow, e.webview.allow_len = m.strings(spec.Options.Allow)
 	return nil
 }
 

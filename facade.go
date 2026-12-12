@@ -1,9 +1,10 @@
 package gui
 
 /*
+#cgo CFLAGS: -I${SRCDIR}/engine/shared/vulkan/include
 #cgo windows CPPFLAGS: -DUNICODE -D_UNICODE -DWIN32_LEAN_AND_MEAN -DCOBJMACROS -D_WIN32_WINNT=0x0A00
 #cgo linux,!android pkg-config: gtk+-3.0
-#cgo linux,!android LDFLAGS: -lm
+#cgo linux,!android LDFLAGS: -lm -ldl
 
 #include <stdlib.h>
 #include "types/app.h"
@@ -41,6 +42,7 @@ import (
 
 	"github.com/AbsintheLab/gui/internal/scene"
 	"github.com/AbsintheLab/gui/vulkan"
+	"github.com/AbsintheLab/gui/webview"
 )
 
 //go:embed engine types
@@ -122,6 +124,12 @@ type Vulkans struct {
 }
 
 var vulkanIDs atomic.Uint64
+
+type WebViews struct {
+	Style Styles
+	view  *webview.View
+	owned bool
+}
 
 type Styles struct {
 	Display               string
@@ -435,6 +443,50 @@ func (v *Vulkans) Apply(objects ...vulkan.Object) *Vulkans {
 	C.engine_view_apply(C.uint64_t(v.id), &s)
 	release()
 	return v
+}
+
+// WebView
+
+// WebView adds a browser. Without a Height it fills the window below the elements before it
+// (never under 150), and without a Width it takes the container's, like a Div. It is a native
+// widget above the window's own drawing, so BorderRadius and ZIndex do not apply to it and no
+// element can overlap it.
+func (c *children) WebView(style *Styles) *WebViews {
+	w := &WebViews{}
+	if style != nil {
+		w.Style = *style
+	}
+	c.nodes = append(c.nodes, w)
+	return w
+}
+
+func (w *WebViews) SetSize(width, height float32) *WebViews {
+	w.Style.Width = width
+	w.Style.Height = height
+	return w
+}
+
+// Apply shows v in this element. The view keeps its page and state when its element goes away
+// with Navigate, so applying it again on the next page continues where it was. A view is shown
+// by one element at a time.
+func (w *WebViews) Apply(v *webview.View) *WebViews {
+	if w.owned {
+		w.view.Close()
+	}
+	w.view, w.owned = v, false
+	return w
+}
+
+// SetURL loads url in the element's view, creating one that belongs to the element when there
+// is none. The element closes a view it created when its page is replaced; a view given to
+// Apply is left to whoever made it.
+func (w *WebViews) SetURL(url string) *WebViews {
+	if w.view == nil {
+		w.view, w.owned = webview.New(url, nil), true
+		return w
+	}
+	w.view.SetURL(url)
+	return w
 }
 
 // Text

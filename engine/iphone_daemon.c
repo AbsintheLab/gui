@@ -33,3 +33,30 @@ void engine_set_camera(uint64_t id, const SceneCamera *camera) {
 void engine_set_mouse_lock(bool lock) {
     (void)lock;
 }
+
+void engine_web(uint64_t view_id, int32_t op, const char *arg, size_t arg_len) {
+    (void)view_id;
+    (void)op;
+    (void)arg;
+    (void)arg_len;
+}
+
+bool engine_audio_load(uint64_t sound_id, const char *path, size_t path_len, bool stream, const char **error) {
+    (void)sound_id;
+    (void)path;
+    (void)path_len;
+    (void)stream;
+    *error = "audio is not supported on this platform";
+    return false;
+}
+
+void engine_audio(uint64_t sound_id, int32_t op, float value) {
+    (void)sound_id;
+    (void)op;
+    (void)value;
+}
+
+bool engine_audio_playing(uint64_t sound_id) {
+    (void)sound_id;
+    return false;
+}

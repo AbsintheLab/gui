@@ -7,6 +7,9 @@
 #include "engine/windows/utf8.c"
 #include "engine/windows/async.c"
 #include "engine/shared/vulkan/vk.c"
+#include "engine/shared/audio/audio.c"
+#include "engine/shared/webview/webview.c"
+#include "engine/windows/webview.c"
 #include "engine/windows/ui.c"
 
 #ifndef WM_DPICHANGED
@@ -24,12 +27,19 @@
 #define WM_GUI_VIEW     (WM_APP + 6)
 #define WM_GUI_CAMERA   (WM_APP + 4)
 #define WM_GUI_MOUSE    (WM_APP + 5)
+#define WM_GUI_WEB      (WM_APP + 7)
 
 typedef struct {
     uintptr_t id;
     size_t    len;
     wchar_t   text[];
 } TextUpdate;
+
+typedef struct {
+    uint64_t id;
+    int32_t  op;
+    char     arg[];
+} WebCommand;
 
 typedef struct {
     Element *children;
@@ -290,7 +300,15 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return w && w->ui && ui_view_apply(w->ui, u->view_id, u->scene) ? 1 : 0;
     }
 
+    case WM_GUI_WEB: {
+        WebCommand *c = (WebCommand *)lp;
+        web_command(c->id, c->op, c->arg);
+        free(c);
+        return 0;
+    }
+
     case WM_DESTROY:
+        web_shutdown();
         mouse_set_lock(hwnd, false);
         InterlockedExchangePointer((void *volatile *)&engine_window, NULL);
         PostQuitMessage(0);
@@ -321,12 +339,17 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
 
     case WM_MOVE:
+        web_parent_moved();
         if (mouse_locked) {
             mouse_clip(hwnd);
         }
         break;
 
     case WM_LBUTTONDOWN:
+        // A browser child may hold the keyboard focus; clicking the window takes it back.
+        if (GetFocus() != hwnd) {
+            SetFocus(hwnd);
+        }
         engine_key("mouseleft", true);
         // While locked the cursor is hidden, so clicks are not aimed at elements.
         if (!mouse_locked) {
@@ -420,7 +443,8 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
 
     case WM_SETCURSOR:
-        if (LOWORD(lp) == HTCLIENT && ui_set_cursor(w->ui)) {
+        // A browser child asks its parent first; only the window's own area is the engine's to set.
+        if ((HWND)wp == hwnd && LOWORD(lp) == HTCLIENT && ui_set_cursor(w->ui)) {
             return TRUE;
         }
         break;
@@ -488,7 +512,7 @@ void engine_start(App *app) {
     float width = clampf(app->style.width, win.min_width, win.max_width);
     float height = clampf(app->style.height, win.min_height, win.max_height);
 
-    DWORD style = WS_OVERLAPPEDWINDOW;
+    DWORD style = WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN;
     if (win.max_width > 0 || win.max_height > 0) {
         style &= ~WS_MAXIMIZEBOX;
     }
@@ -554,7 +578,8 @@ void engine_start(App *app) {
     }
     while (PeekMessageW(&msg, NULL, WM_GUI_SET_TEXT, WM_GUI_SET_TEXT, PM_REMOVE) ||
            PeekMessageW(&msg, NULL, WM_GUI_CAMERA, WM_GUI_CAMERA, PM_REMOVE) ||
-           PeekMessageW(&msg, NULL, WM_GUI_INSTANCE, WM_GUI_INSTANCE, PM_REMOVE)) {
+           PeekMessageW(&msg, NULL, WM_GUI_INSTANCE, WM_GUI_INSTANCE, PM_REMOVE) ||
+           PeekMessageW(&msg, NULL, WM_GUI_WEB, WM_GUI_WEB, PM_REMOVE)) {
         free((void *)msg.lParam);
     }
     ui_destroy(win.ui);
@@ -645,4 +670,37 @@ void engine_set_mouse_lock(bool lock) {
     if (hwnd) {
         PostMessageW(hwnd, WM_GUI_MOUSE, lock ? 1 : 0, 0);
     }
+}
+
+// Posted, never sent: the UI thread may be waiting on Go (a click handler), so this must not wait on it.
+void engine_web(uint64_t view_id, int32_t op, const char *arg, size_t arg_len) {
+    HWND hwnd = engine_window;
+    if (!hwnd) {
+        return;
+    }
+    WebCommand *c = malloc(sizeof(*c) + arg_len + 1);
+    if (!c) {
+        return;
+    }
+    c->id = view_id;
+    c->op = op;
+    if (arg_len > 0) {
+        memcpy(c->arg, arg, arg_len);
+    }
+    c->arg[arg_len] = '\0';
+    if (!PostMessageW(hwnd, WM_GUI_WEB, 0, (LPARAM)c)) {
+        free(c);
+    }
+}
+
+bool engine_audio_load(uint64_t sound_id, const char *path, size_t path_len, bool stream, const char **error) {
+    return audio_load(sound_id, path, path_len, stream, error);
+}
+
+void engine_audio(uint64_t sound_id, int32_t op, float value) {
+    audio_command(sound_id, op, value);
+}
+
+bool engine_audio_playing(uint64_t sound_id) {
+    return audio_is_playing(sound_id);
 }

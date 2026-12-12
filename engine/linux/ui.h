@@ -12,7 +12,7 @@ void ui_destroy(Ui *ui);
 void ui_set_root(Ui *ui, const Element *children, size_t len);
 void ui_realize(Ui *ui);
 void ui_paint(Ui *ui, cairo_t *cr);
-void ui_resize(Ui *ui, int width);
+void ui_resize(Ui *ui, int width, int height);
 void ui_mouse_down(Ui *ui, float x, float y);
 void ui_mouse_up(Ui *ui, float x, float y);
 void ui_cancel_press(Ui *ui);

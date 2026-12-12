@@ -6,6 +6,9 @@
 #include "engine/shared/engine.h"
 
 #include "engine/shared/vulkan/vk.c"
+#include "engine/shared/audio/audio.c"
+#include "engine/shared/webview/webview.c"
+#include "engine/linux/webview.c"
 #include "engine/linux/async.c"
 #include "engine/linux/ui.c"
 
@@ -14,6 +17,12 @@ typedef struct {
     size_t    len;
     char      text[];
 } TextUpdate;
+
+typedef struct {
+    uint64_t id;
+    int32_t  op;
+    char     arg[];
+} WebCommand;
 
 typedef struct {
     Element *children;
@@ -147,6 +156,13 @@ static gboolean on_camera(gpointer data) {
     return G_SOURCE_REMOVE;
 }
 
+static gboolean on_web(gpointer data) {
+    WebCommand *c = data;
+    web_command(c->id, c->op, c->arg);
+    free(c);
+    return G_SOURCE_REMOVE;
+}
+
 static gboolean on_set_root(gpointer data) {
     RootUpdate *u = data;
     if (engine_ui) {
@@ -168,7 +184,7 @@ static gboolean on_draw(GtkWidget *w, cairo_t *cr, gpointer data) {
 
 static void on_size_allocate(GtkWidget *w, GdkRectangle *alloc, gpointer data) {
     (void)w;
-    ui_resize(data, alloc->width);
+    ui_resize(data, alloc->width, alloc->height);
 }
 
 static void on_realize(GtkWidget *w, gpointer data) {
@@ -414,6 +430,9 @@ void engine_start(App *app) {
 
     gtk_main();
 
+    // GTK took the browsers down with the window; this releases what is left of them, before any
+    // command still queued for one can reach it.
+    web_shutdown();
     async_scheduler_stop(scheduler);
 
     pthread_mutex_lock(&engine_lock);
@@ -524,10 +543,47 @@ void engine_set_camera(uint64_t id, const SceneCamera *camera) {
     }
 }
 
+// Queued, never waited on: the UI thread may be waiting on Go (a click handler), so this must not
+// wait on it.
+void engine_web(uint64_t view_id, int32_t op, const char *arg, size_t arg_len) {
+    WebCommand *c = malloc(sizeof(*c) + arg_len + 1);
+    if (!c) {
+        return;
+    }
+    c->id = view_id;
+    c->op = op;
+    if (arg_len > 0) {
+        memcpy(c->arg, arg, arg_len);
+    }
+    c->arg[arg_len] = '\0';
+
+    pthread_mutex_lock(&engine_lock);
+    bool running = engine_running;
+    if (running) {
+        g_idle_add(on_web, c);
+    }
+    pthread_mutex_unlock(&engine_lock);
+    if (!running) {
+        free(c);
+    }
+}
+
 void engine_set_mouse_lock(bool lock) {
     pthread_mutex_lock(&engine_lock);
     if (engine_running) {
         g_idle_add(on_mouse_lock, GINT_TO_POINTER(lock ? 1 : 0));
     }
     pthread_mutex_unlock(&engine_lock);
+}
+
+bool engine_audio_load(uint64_t sound_id, const char *path, size_t path_len, bool stream, const char **error) {
+    return audio_load(sound_id, path, path_len, stream, error);
+}
+
+void engine_audio(uint64_t sound_id, int32_t op, float value) {
+    audio_command(sound_id, op, value);
+}
+
+bool engine_audio_playing(uint64_t sound_id) {
+    return audio_is_playing(sound_id);
 }

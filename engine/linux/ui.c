@@ -3,10 +3,13 @@
 #include <string.h>
 #include "engine/linux/ui.h"
 #include "engine/shared/vulkan/vk.h"
+#include "engine/shared/webview/webview.h"
 
 #define INPUT_WIDTH 150.0f
 #define VULKAN_WIDTH 300.0f
 #define VULKAN_HEIGHT 150.0f
+#define WEBVIEW_WIDTH 300.0f
+#define WEBVIEW_HEIGHT 150.0f
 #define CARET_WIDTH 1.0f
 
 typedef struct {
@@ -66,6 +69,7 @@ typedef struct {
     cairo_surface_t *frame;
     gint64       vk_start;
     uintptr_t    on_frame;
+    uint64_t     view_id;
 } Node;
 
 struct Ui {
@@ -79,6 +83,8 @@ struct Ui {
     float         pad_left;
     float         pad_top;
     float         pad_right;
+    float         pad_bottom;
+    float         layout_h;
     float         line_height;
     float         line_baseline;
     Node         *nodes;
@@ -133,7 +139,7 @@ static Rect rect(float left, float top, float right, float bottom) {
 
 static bool is_container(const Node *n) {
     return n->kind != ELEMENT_BUTTON && n->kind != ELEMENT_INPUT && n->kind != ELEMENT_TEXT &&
-           n->kind != ELEMENT_VULKAN;
+           n->kind != ELEMENT_VULKAN && n->kind != ELEMENT_WEBVIEW;
 }
 
 static float inset_x(const Style *s) {
@@ -467,6 +473,9 @@ static float content_pref_width(const Ui *ui, const Node *n) {
     if (n->kind == ELEMENT_VULKAN) {
         return VULKAN_WIDTH;
     }
+    if (n->kind == ELEMENT_WEBVIEW) {
+        return WEBVIEW_WIDTH;
+    }
     if (n->kind == ELEMENT_BUTTON || n->kind == ELEMENT_TEXT) {
         return n->text_width;
     }
@@ -518,9 +527,11 @@ static void shape_node(Node *n) {
     n->border_width = border;
 }
 
-static float flow(Ui *ui, const size_t *kids, size_t len, float available);
+static float flow(Ui *ui, const size_t *kids, size_t len, float available, float top);
 
-static void size_node(Ui *ui, Node *n, float available) {
+// top is where the node's box starts in the window; only a node that fills the rest of the window's
+// height (a WebView without a Height) needs it.
+static void size_node(Ui *ui, Node *n, float available, float top) {
     const Style *s = &n->style;
 
     float width = s->width;
@@ -538,9 +549,13 @@ static void size_node(Ui *ui, Node *n, float available) {
 
     float content_h = n->text_height;
     if (is_container(n)) {
-        content_h = flow(ui, n->children, n->children_len, maxf(n->width - inset_x(s), 0));
+        content_h = flow(ui, n->children, n->children_len, maxf(n->width - inset_x(s), 0),
+                         top + maxf(s->border_size, 0) + s->padding_top);
     }
     float height = s->height > 0 ? s->height : content_h + inset_y(s);
+    if (n->kind == ELEMENT_WEBVIEW && s->height <= 0) {
+        height = maxf(ui->layout_h - top - s->margin_bottom - ui->pad_bottom, height);
+    }
     n->height = maxf(clamp_size(height, s->min_height, s->max_height), 0);
 
     shape_node(n);
@@ -565,7 +580,7 @@ static float flush_line(Ui *ui, const size_t *kids, size_t first, size_t end, fl
     return line_height;
 }
 
-static float flow(Ui *ui, const size_t *kids, size_t len, float available) {
+static float flow(Ui *ui, const size_t *kids, size_t len, float available, float top) {
     float x = 0;
     float y = 0;
     size_t line_first = 0;
@@ -573,10 +588,10 @@ static float flow(Ui *ui, const size_t *kids, size_t len, float available) {
     for (size_t i = 0; i < len; i++) {
         Node *n = &ui->nodes[kids[i]];
         const Style *s = &n->style;
-        size_node(ui, n, available);
 
         if (s->display == DISPLAY_BLOCK) {
             y += flush_line(ui, kids, line_first, i, y);
+            size_node(ui, n, available, top + y + s->margin_top);
             n->x = s->margin_left;
             n->y = y + s->margin_top;
             y += s->margin_top + n->height + s->margin_bottom;
@@ -585,6 +600,7 @@ static float flow(Ui *ui, const size_t *kids, size_t len, float available) {
             continue;
         }
 
+        size_node(ui, n, available, top + y + s->margin_top);
         float outer = s->margin_left + n->width + s->margin_right;
         if (i > line_first && x + outer > available) {
             y += flush_line(ui, kids, line_first, i, y);
@@ -605,17 +621,43 @@ static void place_node(Ui *ui, Node *n, float left, float top) {
     }
 }
 
-static void layout(Ui *ui, float client_width) {
+static int webview_px(float logical) {
+    return (int)(logical < 0 ? logical - 0.5f : logical + 0.5f);
+}
+
+// A browser is a widget of its own, so it sits at the pixels of its content box. Both edges are
+// rounded rather than the size, so neighbouring boxes still touch.
+static void place_webviews(Ui *ui) {
+    for (size_t i = 0; i < ui->nodes_len; i++) {
+        const Node *n = &ui->nodes[i];
+        if (n->kind != ELEMENT_WEBVIEW) {
+            continue;
+        }
+        int left = webview_px(n->rect.left + n->content.left);
+        int top = webview_px(n->rect.top + n->content.top);
+        int right = webview_px(n->rect.left + n->content.right);
+        int bottom = webview_px(n->rect.top + n->content.bottom);
+        web_place(n->view_id, left, top, right - left, bottom - top);
+    }
+}
+
+static void layout(Ui *ui, float client_width, float client_height) {
+    ui->layout_h = client_height;
     float available = maxf(client_width - ui->pad_left - ui->pad_right, 0);
-    flow(ui, ui->roots, ui->roots_len, available);
+    flow(ui, ui->roots, ui->roots_len, available, ui->pad_top);
     for (size_t i = 0; i < ui->roots_len; i++) {
         Node *n = &ui->nodes[ui->roots[i]];
         place_node(ui, n, ui->pad_left + n->x, ui->pad_top + n->y);
     }
+    place_webviews(ui);
 }
 
 static float client_width(Ui *ui) {
     return (float)gtk_widget_get_allocated_width(ui->widget);
+}
+
+static float client_height(Ui *ui) {
+    return (float)gtk_widget_get_allocated_height(ui->widget);
 }
 
 static void sort_by_z(Ui *ui) {
@@ -697,6 +739,12 @@ static bool add_elements(Ui *ui, const Element *elements, size_t len, size_t *ou
             n->vk = vkview_create(&e->scene);
             n->vk_start = g_get_monotonic_time();
             n->on_frame = e->scene.on_frame;
+            continue;
+        }
+        if (e->kind == ELEMENT_WEBVIEW) {
+            n->text_height = WEBVIEW_HEIGHT;
+            n->view_id = e->webview.view_id;
+            web_attach(&e->webview, ui->widget);
             continue;
         }
         if (e->children_len > 0) {
@@ -958,6 +1006,9 @@ static void free_nodes(Ui *ui) {
             cairo_surface_destroy(n->frame);
         }
         vkview_destroy(n->vk);
+        if (n->kind == ELEMENT_WEBVIEW) {
+            web_detach(n->view_id);
+        }
         free(n->children);
         free(n->value);
     }
@@ -1017,7 +1068,7 @@ static bool build_nodes(Ui *ui, const Element *elements, size_t len) {
             ui->order[i] = i;
         }
         sort_by_z(ui);
-        layout(ui, client_width(ui));
+        layout(ui, client_width(ui), client_height(ui));
     }
     ui->cursor_kind = cursor_at(ui, -1);
     sync_vulkan_tick(ui);
@@ -1039,6 +1090,7 @@ Ui *ui_create(GtkWidget *widget, const App *app, AsyncHandler handler, ChangeHan
     ui->pad_left = app->style.padding_left;
     ui->pad_top = app->style.padding_top;
     ui->pad_right = app->style.padding_right;
+    ui->pad_bottom = app->style.padding_bottom;
 
     ui->im = gtk_im_multicontext_new();
     g_signal_connect(ui->im, "commit", G_CALLBACK(im_commit), ui);
@@ -1070,6 +1122,7 @@ void ui_set_root(Ui *ui, const Element *children, size_t len) {
         free_nodes(ui);
         fprintf(stderr, "gui: sem memória para trocar de página\n");
     }
+    web_sweep();
     apply_cursor(ui);
     gtk_widget_queue_draw(ui->widget);
 }
@@ -1101,7 +1154,7 @@ void ui_realize(Ui *ui) {
 void ui_paint(Ui *ui, cairo_t *cr) {
     if (ui->dirty) {
         ui->dirty = false;
-        layout(ui, client_width(ui));
+        layout(ui, client_width(ui), client_height(ui));
     }
     // The window's theme background is already painted below; blend the app color over it.
     if (visible(ui->background)) {
@@ -1113,8 +1166,8 @@ void ui_paint(Ui *ui, cairo_t *cr) {
     }
 }
 
-void ui_resize(Ui *ui, int width) {
-    layout(ui, (float)width);
+void ui_resize(Ui *ui, int width, int height) {
+    layout(ui, (float)width, (float)height);
 }
 
 void ui_mouse_down(Ui *ui, float x, float y) {

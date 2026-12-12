@@ -14,4 +14,7 @@ void engine_mouse(double dx, double dy, bool locked);
 // Reports a key to Go, if a key handler is set.
 void engine_key(const char *key, bool down);
 
+// Reports a browser event to Go, if a web handler is set. kind is a WEB_EVENT_*.
+void engine_web_event(uint64_t view_id, int32_t kind, const char *data);
+
 #endif

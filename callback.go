@@ -10,6 +10,8 @@ import (
 	"sync/atomic"
 	"time"
 	"unsafe"
+
+	"github.com/AbsintheLab/gui/internal/web"
 )
 
 var callbacks = struct {
@@ -296,6 +298,16 @@ func guiMouse(dx, dy C.double, locked C.bool) {
 	mouse.dy += float64(dy)
 	mouse.locked = bool(locked)
 	mouse.Unlock()
+}
+
+//export guiWebEvent
+func guiWebEvent(id C.uint64_t, kind C.int32_t, data *C.char) {
+	l := running.Load()
+	if l == nil {
+		return
+	}
+	text := C.GoString(data)
+	l.post(func() { web.Handle(uint64(id), int32(kind), text) })
 }
 
 // Mouse is the window's mouse, polled from OnFrame, Async or any callback.
