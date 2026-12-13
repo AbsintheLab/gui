@@ -560,14 +560,14 @@ func watch[T comparable](p *T, format func(T) string) func() (string, bool) {
 }
 
 func (t *Texts) current() (string, bool) {
+	s, changed := t.Text, t.Text != t.shown
 	if t.read != nil {
-		return t.read()
+		s, changed = t.read()
 	}
-	if t.Text == t.shown {
-		return "", false
+	if changed {
+		t.shown = s
 	}
-	t.shown = t.Text
-	return t.Text, true
+	return s, changed
 }
 
 // Style

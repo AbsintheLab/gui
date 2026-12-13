@@ -21,7 +21,6 @@
 #define CARET_WIDTH 1.0f
 #define CARET_TIMER 1
 #define VULKAN_TIMER 2
-#define VULKAN_FRAME_MS 16
 #define VULKAN_WIDTH 300.0f
 #define VULKAN_HEIGHT 150.0f
 #define WEBVIEW_WIDTH 300.0f
@@ -90,6 +89,16 @@ typedef struct {
     uint64_t           view_id;
 } Node;
 
+// Drives the redraws of Vulkan views. SetTimer is only as precise as the system clock (about
+// 16 ms), so a thread waits on a high resolution timer and posts the ticks.
+typedef struct {
+    HWND          hwnd;
+    HANDLE        stop;
+    HANDLE        thread;
+    int32_t       fps;     // 0 = the monitor's refresh rate
+    volatile LONG pending; // a tick not painted yet, so slow frames do not pile up
+} FrameClock;
+
 struct Ui {
     HWND                   hwnd;
     AsyncHandler           handler;
@@ -126,8 +135,7 @@ struct Ui {
     bool                   has_focus;
     bool                   caret_on;
     bool                   dirty;
-    bool                   vk_timer;
-    int32_t                fps;
+    FrameClock             clock;
     wchar_t                pending_high;
 };
 
@@ -929,7 +937,7 @@ static bool create_target(Ui *ui) {
     D2D1_HWND_RENDER_TARGET_PROPERTIES hwnd_props = {
         .hwnd = ui->hwnd,
         .pixelSize = { (UINT32)client.right, (UINT32)client.bottom },
-        .presentOptions = D2D1_PRESENT_OPTIONS_NONE,
+        .presentOptions = D2D1_PRESENT_OPTIONS_IMMEDIATELY, // no vsync wait; the compositor prevents tearing
     };
     if (FAILED(ID2D1Factory_CreateHwndRenderTarget(ui->d2d, &props, &hwnd_props, &ui->target))) {
         ui->target = NULL;
@@ -1237,18 +1245,90 @@ static void free_nodes(Ui *ui) {
     ui->roots_len = 0;
 }
 
-// Vulkan views animate, so repaint at the app's FPS (about 60 by default) while one is on screen.
-static void sync_vulkan_timer(Ui *ui) {
+static int monitor_hz(HWND hwnd) {
+    MONITORINFOEXW mi = { .cbSize = sizeof(mi) };
+    DEVMODEW mode = { .dmSize = sizeof(mode) };
+    if (GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), (MONITORINFO *)&mi) &&
+        EnumDisplaySettingsW(mi.szDevice, ENUM_CURRENT_SETTINGS, &mode) && mode.dmDisplayFrequency > 1) {
+        return (int)mode.dmDisplayFrequency;
+    }
+    return 60;
+}
+
+static LONGLONG now_100ns(void) {
+    return (LONGLONG)(seconds_now() * 1e7);
+}
+
+static DWORD WINAPI frame_clock_main(void *arg) {
+    FrameClock *c = arg;
+    HANDLE timer = CreateWaitableTimerExW(NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+    if (!timer) {
+        timer = CreateWaitableTimerExW(NULL, NULL, 0, TIMER_ALL_ACCESS);
+    }
+    if (!timer) {
+        return 0;
+    }
+    HANDLE handles[2] = { c->stop, timer };
+    LONGLONG next = now_100ns();
+    LONGLONG checked = 0;
+    int hz = c->fps;
+    for (;;) {
+        LONGLONG now = now_100ns();
+        // The window may move to a monitor with another rate.
+        if (c->fps <= 0 && now - checked >= 10000000) {
+            hz = monitor_hz(c->hwnd);
+            checked = now;
+        }
+        LONGLONG period = 10000000 / (IsIconic(c->hwnd) && hz > 30 ? 30 : hz); // nobody sees it minimized
+        next += period;
+        if (next <= now) {
+            next = now + period;
+        }
+        LARGE_INTEGER due = { .QuadPart = now - next };
+        if (!SetWaitableTimer(timer, &due, 0, NULL, NULL, FALSE) ||
+            WaitForMultipleObjects(2, handles, FALSE, INFINITE) != WAIT_OBJECT_0 + 1) {
+            break;
+        }
+        if (!InterlockedExchange(&c->pending, 1) && !PostMessageW(c->hwnd, WM_TIMER, VULKAN_TIMER, 0)) {
+            InterlockedExchange(&c->pending, 0);
+        }
+    }
+    CloseHandle(timer);
+    return 0;
+}
+
+static void frame_clock_stop(FrameClock *c) {
+    if (c->thread) {
+        SetEvent(c->stop);
+        WaitForSingleObject(c->thread, INFINITE);
+        CloseHandle(c->thread);
+        c->thread = NULL;
+    }
+    if (c->stop) {
+        CloseHandle(c->stop);
+        c->stop = NULL;
+    }
+    c->pending = 0;
+}
+
+static void frame_clock_start(FrameClock *c) {
+    c->stop = CreateEventW(NULL, TRUE, FALSE, NULL);
+    c->thread = c->stop ? CreateThread(NULL, 0, frame_clock_main, c, 0, NULL) : NULL;
+    if (!c->thread) {
+        frame_clock_stop(c);
+    }
+}
+
+// Vulkan views animate, so repaint at the app's FPS (the monitor's rate by default) while one is on screen.
+static void sync_frame_clock(Ui *ui) {
     bool any = false;
     for (size_t i = 0; i < ui->nodes_len && !any; i++) {
         any = ui->nodes[i].vk != NULL;
     }
-    if (any && !ui->vk_timer) {
-        UINT ms = ui->fps > 0 ? (UINT)(1000 / ui->fps) : VULKAN_FRAME_MS;
-        ui->vk_timer = SetTimer(ui->hwnd, VULKAN_TIMER, ms > 0 ? ms : 1, NULL) != 0;
-    } else if (!any && ui->vk_timer) {
-        KillTimer(ui->hwnd, VULKAN_TIMER);
-        ui->vk_timer = false;
+    if (any && !ui->clock.thread) {
+        frame_clock_start(&ui->clock);
+    } else if (!any) {
+        frame_clock_stop(&ui->clock);
     }
 }
 
@@ -1272,7 +1352,7 @@ static bool build_nodes(Ui *ui, const Element *elements, size_t len) {
     }
     ui->cursor_kind = cursor_at(ui, -1);
     ui->cursor = system_cursor(ui->cursor_kind);
-    sync_vulkan_timer(ui);
+    sync_frame_clock(ui);
     return true;
 }
 
@@ -1309,7 +1389,8 @@ Ui *ui_create(HWND hwnd, const App *app, AsyncHandler handler, ChangeHandler cha
     }
 
     ui->app_cursor = app->style.cursor;
-    ui->fps = app->fps > 0 ? app->fps : 0;
+    ui->clock.hwnd = hwnd;
+    ui->clock.fps = app->fps > 0 ? app->fps : 0;
     if (!build_nodes(ui, app->children, app->children_len)) {
         ui_destroy(ui);
         return NULL;
@@ -1337,6 +1418,7 @@ void ui_destroy(Ui *ui) {
     if (!ui) {
         return;
     }
+    frame_clock_stop(&ui->clock);
     free_nodes(ui);
 
     release_target(ui);
@@ -1374,6 +1456,7 @@ static D2D1_COLOR_F window_background(uint32_t color) {
 }
 
 void ui_paint(Ui *ui) {
+    InterlockedExchange(&ui->clock.pending, 0);
     if (ui->dirty) {
         ui->dirty = false;
         layout(ui, client_width(ui), client_height(ui));

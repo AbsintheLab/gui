@@ -22,6 +22,7 @@ import (
 	"github.com/AbsintheLab/gui/internal/scene"
 	"github.com/AbsintheLab/gui/internal/sound"
 	"github.com/AbsintheLab/gui/internal/web"
+	"github.com/AbsintheLab/gui/webview"
 )
 
 func (a *App) Start() {
@@ -55,10 +56,11 @@ func (a *App) Start() {
 		a.loop = newLoop()
 	}
 	a.loop.texts = page.texts
+	a.loop.stop, a.loop.done = make(chan struct{}), make(chan struct{}) // closed by an earlier Start
 	running.Store(a.loop)
 	go a.loop.run()
 	if a.frame != nil {
-		go a.frames(&frameFunc{fn: a.frame})
+		go a.frames(&frameFunc{fn: a.frame}, a.loop.stop)
 	}
 	defer func() {
 		running.CompareAndSwap(a.loop, nil)
@@ -134,7 +136,7 @@ func init() {
 }
 
 // frames runs the app's OnFrame at its FPS (60 by default) until the window closes.
-func (a *App) frames(f *frameFunc) {
+func (a *App) frames(f *frameFunc, stop <-chan struct{}) {
 	fps := int(a.c.fps)
 	if fps <= 0 {
 		fps = 60
@@ -145,7 +147,7 @@ func (a *App) frames(f *frameFunc) {
 		select {
 		case <-t.C:
 			f.tick(a.loop)
-		case <-a.loop.stop:
+		case <-stop:
 			return
 		}
 	}
@@ -360,7 +362,12 @@ func (w *WebViews) mount(e *C.Element, color string, m *mounter) error {
 	}
 	spec, ok := web.Mount(w.view)
 	if !ok {
-		return nil
+		if !w.owned {
+			return nil
+		}
+		// Closed with the window of an earlier Start.
+		w.view = webview.New(w.view.URL(), nil)
+		spec, _ = web.Mount(w.view)
 	}
 	if w.owned {
 		m.owned = append(m.owned, w.view)
@@ -383,15 +390,11 @@ func (t *Texts) mount(e *C.Element, color string, m *mounter) error {
 	if err := t.Style.apply(e, color, "inline"); err != nil {
 		return fmt.Errorf("text %q: %w", t.Text, err)
 	}
-	text := t.Text
-	if t.read != nil {
-		text, _ = t.read()
-	}
-	t.shown = text
+	t.current()
 	t.id = m.count - 1
 	m.texts = append(m.texts, t)
 
 	e.kind = C.ELEMENT_TEXT
-	e.text.text = m.cstring(text)
+	e.text.text = m.cstring(t.shown)
 	return nil
 }

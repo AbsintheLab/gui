@@ -204,6 +204,15 @@ static const char *key_name(WPARAM vk, char buf[2]) {
     return NULL;
 }
 
+// A sent message overtakes the posted ones, so whoever handles one runs the queue first to keep
+// the order of the calls. Bounded by the queue's own limit, as other threads may keep posting.
+static void run_posted(HWND hwnd) {
+    MSG msg;
+    for (int i = 0; i < 10000 && PeekMessageW(&msg, hwnd, WM_GUI_SET_TEXT, WM_GUI_WEB, PM_REMOVE); i++) {
+        DispatchMessageW(&msg);
+    }
+}
+
 static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     Window *w = (Window *)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
 
@@ -254,6 +263,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
     case WM_GUI_SET_ROOT: {
         const RootUpdate *u = (const RootUpdate *)lp;
+        run_posted(hwnd);
         if (w && w->ui) {
             ui_set_root(w->ui, u->children, u->len);
             return 1;
@@ -297,6 +307,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
     case WM_GUI_VIEW: {
         const ViewApply *u = (const ViewApply *)lp;
+        run_posted(hwnd);
         return w && w->ui && ui_view_apply(w->ui, u->view_id, u->scene) ? 1 : 0;
     }
 

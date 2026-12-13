@@ -168,6 +168,8 @@ typedef struct {
     uint32_t         joint_count;
     ModelAnimation  *anims;
     uint32_t         anim_count;
+    float            bounds_min[3]; // rest pose
+    float            bounds_max[3];
 } GpuModel;
 
 // One placed copy of a model, with its own position, animation and joint matrices.
@@ -220,8 +222,8 @@ struct VkView {
     float            eye[3];
     float            target[3];
     float            fov;
-    float            near_plane;
-    float            far_plane;
+    SceneCamera      camera;
+    bool             framed; // the defaults were centered on at least one instance
     uint32_t         user_lights;
     SceneUniform     uniform;
 };
@@ -1011,6 +1013,8 @@ static GpuModel *model_create(VkView *v, const ModelData *m) {
         return NULL;
     }
     g->source = m;
+    memcpy(g->bounds_min, m->bounds_min, sizeof(g->bounds_min));
+    memcpy(g->bounds_max, m->bounds_max, sizeof(g->bounds_max));
     VkDeviceSize vsize = (VkDeviceSize)m->vertex_count * MODEL_VERTEX_FLOATS * sizeof(float);
     VkDeviceSize isize = (VkDeviceSize)m->index_count * sizeof(uint32_t);
     bool ok = model_copy_animation(g, m) &&
@@ -1190,6 +1194,7 @@ static bool instance_add(VkView *v, const SceneInstance *si) {
 
 // A camera without position frames every model; without target it looks at their center.
 static void camera_apply(VkView *v, const SceneCamera *c) {
+    v->camera = *c;
     v->fov = c->fov > 0 && c->fov < 179 ? c->fov : VK_DEFAULT_FOV;
     memcpy(v->target, c->has_target ? c->target : v->center, sizeof(v->target));
     if (c->has_position) {
@@ -1202,11 +1207,35 @@ static void camera_apply(VkView *v, const SceneCamera *c) {
             v->eye[k] = v->target[k] + dir[k] * dist;
         }
     }
-    float to_center[3] = { v->center[0] - v->eye[0], v->center[1] - v->eye[1], v->center[2] - v->eye[2] };
-    float dist = sqrtf(vec_dot(to_center, to_center));
-    v->far_plane = dist + v->radius * 2;
-    v->near_plane = fmaxf(dist - v->radius * 1.5f, v->far_plane * 0.001f);
     memcpy(v->uniform.eye, v->eye, sizeof(v->eye));
+}
+
+// Near and far planes around the instances as they are now. The margin leaves room for
+// animations that move past the rest pose.
+static void depth_range(const VkView *v, float *near_plane, float *far_plane) {
+    float forward[3] = { v->target[0] - v->eye[0], v->target[1] - v->eye[1], v->target[2] - v->eye[2] };
+    vec_normalize(forward);
+
+    float nearest = INFINITY, farthest = 0;
+    for (uint32_t i = 0; i < v->instances_len; i++) {
+        const GpuInstance *inst = v->instances[i];
+        const GpuModel *g = inst->model;
+        float half[3], to[3];
+        for (int k = 0; k < 3; k++) {
+            half[k] = (g->bounds_max[k] - g->bounds_min[k]) / 2;
+            to[k] = inst->position[k] + g->bounds_min[k] + half[k] - v->eye[k];
+        }
+        float depth = vec_dot(to, forward);
+        float radius = sqrtf(vec_dot(half, half));
+        if (depth + radius > 0) {
+            nearest = fminf(nearest, depth - radius);
+            farthest = fmaxf(farthest, depth + radius);
+        }
+    }
+
+    *far_plane = farthest > 0 ? farthest * 2 : 100;
+    float closest = fminf(*far_plane * 0.001f, 0.1f);
+    *near_plane = farthest > 0 ? fmaxf(nearest * 0.5f, closest) : closest;
 }
 
 void vkview_set_camera(VkView *v, uint64_t id, const SceneCamera *camera) {
@@ -1225,39 +1254,43 @@ static void lights_add(VkView *v, const SceneLight *lights, size_t len) {
     v->uniform.ambient[3] = (float)(v->user_lights > 0 ? v->user_lights : 1);
 }
 
-// Frames the instances the view starts with; lights default to one above and in front.
-static void setup_scene(VkView *v, const Scene *s) {
+// Centers the default camera and light on the instances the view holds now.
+static void frame_scene(VkView *v) {
     float lo[3] = { 0, 0, 0 }, hi[3] = { 0, 0, 0 };
-    bool any = false;
-    for (size_t i = 0; i < s->instances_len; i++) {
-        const SceneInstance *si = &s->instances[i];
-        if (!si->model || si->model->vertex_count == 0) {
-            continue;
-        }
+    for (uint32_t i = 0; i < v->instances_len; i++) {
+        const GpuInstance *inst = v->instances[i];
         for (int k = 0; k < 3; k++) {
-            float a = si->model->bounds_min[k] + si->position[k];
-            float b = si->model->bounds_max[k] + si->position[k];
-            lo[k] = any ? fminf(lo[k], a) : a;
-            hi[k] = any ? fmaxf(hi[k], b) : b;
+            float a = inst->model->bounds_min[k] + inst->position[k];
+            float b = inst->model->bounds_max[k] + inst->position[k];
+            lo[k] = i > 0 ? fminf(lo[k], a) : a;
+            hi[k] = i > 0 ? fmaxf(hi[k], b) : b;
         }
-        any = true;
     }
     float half[3] = { (hi[0] - lo[0]) / 2, (hi[1] - lo[1]) / 2, (hi[2] - lo[2]) / 2 };
     for (int k = 0; k < 3; k++) {
         v->center[k] = (lo[k] + hi[k]) / 2;
     }
-    v->radius = any ? fmaxf(sqrtf(vec_dot(half, half)), 1e-3f) : 1;
+    v->framed = v->instances_len > 0;
+    v->radius = v->framed ? fmaxf(sqrtf(vec_dot(half, half)), 1e-3f) : 1;
 
+    if (v->user_lights == 0) {
+        float *light = v->uniform.lights[0];
+        light[0] = v->center[0] + v->radius * 2;
+        light[1] = v->center[1] + v->radius * 4;
+        light[2] = v->center[2] + v->radius * 3;
+        light[3] = VK_DIFFUSE;
+    }
+    camera_apply(v, &v->camera);
+}
+
+// Lights default to one above and in front of the models.
+static void setup_scene(VkView *v, const Scene *s) {
     SceneUniform *u = &v->uniform;
     memset(u, 0, sizeof(*u));
-    u->lights[0][0] = v->center[0] + v->radius * 2;
-    u->lights[0][1] = v->center[1] + v->radius * 4;
-    u->lights[0][2] = v->center[2] + v->radius * 3;
-    u->lights[0][3] = VK_DIFFUSE;
     u->ambient[0] = u->ambient[1] = u->ambient[2] = VK_AMBIENT;
     lights_add(v, s->lights, s->lights_len);
     v->camera_id = s->camera_id;
-    camera_apply(v, &s->camera);
+    v->camera = s->camera;
 }
 
 static bool view_upload(VkView *v, const Scene *s) {
@@ -1274,6 +1307,7 @@ static bool view_upload(VkView *v, const Scene *s) {
             return false;
         }
     }
+    frame_scene(v);
     return true;
 }
 
@@ -1290,6 +1324,9 @@ bool vkview_apply(VkView *v, uint64_t view_id, const Scene *s) {
         if (!instance_add(v, &s->instances[i])) {
             fprintf(stderr, "gui: falha ao enviar um modelo para a GPU\n");
         }
+    }
+    if (!v->framed && v->instances_len > 0) {
+        frame_scene(v);
     }
     return true;
 }
@@ -1640,8 +1677,10 @@ bool vkview_render(VkView *v, int width, int height, double seconds, uint32_t cl
     memcpy(v->scene.mapped, &v->uniform, sizeof(v->uniform));
     PushData push;
     float view[16], proj[16];
+    float near_plane, far_plane;
+    depth_range(v, &near_plane, &far_plane);
     look_at(view, v->eye, v->target);
-    perspective(proj, v->fov, (float)width / (float)height, v->near_plane, v->far_plane);
+    perspective(proj, v->fov, (float)width / (float)height, near_plane, far_plane);
     mat_mul(push.view_proj, proj, view);
 
     VkCommandBufferBeginInfo begin = {
