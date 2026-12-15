@@ -10,6 +10,7 @@
 #include "engine/shared/webview/webview.c"
 #include "engine/linux/webview.c"
 #include "engine/linux/async.c"
+#include "engine/linux/gamepad.c"
 #include "engine/linux/ui.c"
 
 typedef struct {
@@ -43,6 +44,94 @@ static bool       mouse_locked;
 static bool       mouse_have_last;
 static double     mouse_last_x;
 static double     mouse_last_y;
+
+// Window state; main thread only.
+#define RESIZE_BORDER 6
+static GtkWindow   *engine_toplevel;
+static bool         window_frameless;
+static bool         window_fullscreen;
+static GdkGeometry  window_geometry;
+static GdkWindowHints window_hints;
+static int          resize_hover = -1; // GdkWindowEdge under the pointer, -1 for none
+
+// The window manager may refuse to grow past the size limits, so they are lifted for fullscreen.
+static void set_fullscreen(bool on) {
+    if (on == window_fullscreen) {
+        return;
+    }
+    window_fullscreen = on;
+    if (on) {
+        gtk_window_set_geometry_hints(engine_toplevel, NULL, NULL, 0);
+        gtk_window_fullscreen(engine_toplevel);
+    } else {
+        gtk_window_unfullscreen(engine_toplevel);
+        if (window_hints) {
+            gtk_window_set_geometry_hints(engine_toplevel, NULL, &window_geometry, window_hints);
+        }
+    }
+}
+
+static void toggle_maximize(void) {
+    if (window_fullscreen || (window_hints & GDK_HINT_MAX_SIZE)) {
+        return;
+    }
+    if (gtk_window_is_maximized(engine_toplevel)) {
+        gtk_window_unmaximize(engine_toplevel);
+    } else {
+        gtk_window_maximize(engine_toplevel);
+    }
+}
+
+static gboolean on_window_command(gpointer data) {
+    if (!engine_ui || !engine_toplevel) {
+        return G_SOURCE_REMOVE;
+    }
+    switch (GPOINTER_TO_INT(data)) {
+    case GUI_WINDOW_CLOSE:      gtk_window_close(engine_toplevel); break;
+    case GUI_WINDOW_MINIMIZE:   gtk_window_iconify(engine_toplevel); break;
+    case GUI_WINDOW_MAXIMIZE:   toggle_maximize(); break;
+    case GUI_WINDOW_FULLSCREEN: set_fullscreen(true); break;
+    case GUI_WINDOW_RESTORE:    set_fullscreen(false); break;
+    }
+    return G_SOURCE_REMOVE;
+}
+
+// Without a system frame the window itself has to say where its resizing edges are.
+static int resize_edge(GtkWidget *area, double x, double y) {
+    if (!window_frameless || window_fullscreen || gtk_window_is_maximized(engine_toplevel) ||
+        !gtk_window_get_resizable(engine_toplevel)) {
+        return -1;
+    }
+    int width = gtk_widget_get_allocated_width(area), height = gtk_widget_get_allocated_height(area);
+    bool left = x < RESIZE_BORDER, right = x >= width - RESIZE_BORDER;
+    if (y < RESIZE_BORDER) {
+        return left ? GDK_WINDOW_EDGE_NORTH_WEST : right ? GDK_WINDOW_EDGE_NORTH_EAST : GDK_WINDOW_EDGE_NORTH;
+    }
+    if (y >= height - RESIZE_BORDER) {
+        return left ? GDK_WINDOW_EDGE_SOUTH_WEST : right ? GDK_WINDOW_EDGE_SOUTH_EAST : GDK_WINDOW_EDGE_SOUTH;
+    }
+    return left ? GDK_WINDOW_EDGE_WEST : right ? GDK_WINDOW_EDGE_EAST : -1;
+}
+
+static void resize_cursor(GtkWidget *area, Ui *ui, int edge) {
+    if (edge == resize_hover) {
+        return;
+    }
+    resize_hover = edge;
+    GdkWindow *window = gtk_widget_get_window(area);
+    if (edge < 0 || !window) {
+        ui_restore_cursor(ui);
+        return;
+    }
+    static const char *const names[] = {
+        "nw-resize", "n-resize", "ne-resize", "w-resize", "e-resize", "sw-resize", "s-resize", "se-resize",
+    };
+    GdkCursor *cursor = gdk_cursor_new_from_name(gdk_window_get_display(window), names[edge]);
+    gdk_window_set_cursor(window, cursor);
+    if (cursor) {
+        g_object_unref(cursor);
+    }
+}
 
 static void mouse_center(GtkWidget *area, int *x, int *y) {
     *x = gtk_widget_get_allocated_width(area) / 2;
@@ -89,7 +178,7 @@ static void mouse_set_lock(GtkWidget *area, Ui *ui, bool lock) {
         ui_restore_cursor(ui);
     }
     mouse_have_last = false;
-    engine_mouse(0, 0, mouse_locked);
+    engine_mouse(GUI_MOUSE_LOCK, mouse_locked, 0);
 }
 
 static gboolean on_mouse_lock(gpointer data) {
@@ -201,7 +290,36 @@ static const char *button_name(guint button) {
     return NULL;
 }
 
+// The window manager runs moves and resizes and swallows the release, so these presses are not reported.
+static bool window_press(GtkWidget *w, GdkEventButton *e, Ui *ui) {
+    if (e->button != GDK_BUTTON_PRIMARY || mouse_locked || window_fullscreen) {
+        return false;
+    }
+    int edge = resize_edge(w, e->x, e->y);
+    bool drag = edge < 0 && ui_drag_at(ui, (float)e->x, (float)e->y);
+    if (edge < 0 && !drag) {
+        return false;
+    }
+    gtk_widget_grab_focus(w);
+    if (e->type == GDK_2BUTTON_PRESS) {
+        if (drag) {
+            toggle_maximize();
+        }
+    } else if (e->type == GDK_BUTTON_PRESS) {
+        if (drag) {
+            gtk_window_begin_move_drag(engine_toplevel, (int)e->button, (int)e->x_root, (int)e->y_root, e->time);
+        } else {
+            gtk_window_begin_resize_drag(engine_toplevel, (GdkWindowEdge)edge, (int)e->button,
+                                         (int)e->x_root, (int)e->y_root, e->time);
+        }
+    }
+    return true;
+}
+
 static gboolean on_button_press(GtkWidget *w, GdkEventButton *e, gpointer data) {
+    if (window_press(w, e, data)) {
+        return TRUE;
+    }
     if (e->type != GDK_BUTTON_PRESS) {
         return FALSE;
     }
@@ -231,18 +349,36 @@ static gboolean on_motion(GtkWidget *w, GdkEventMotion *e, gpointer data) {
         mouse_center(w, &cx, &cy);
         double dx = e->x - cx, dy = e->y - cy;
         if (dx != 0 || dy != 0) {
-            engine_mouse(dx, dy, true);
+            engine_mouse(GUI_MOUSE_MOVE, dx, dy);
             mouse_warp_center(w);
         }
         return TRUE;
     }
     if (mouse_have_last) {
-        engine_mouse(e->x - mouse_last_x, e->y - mouse_last_y, false);
+        engine_mouse(GUI_MOUSE_MOVE, e->x - mouse_last_x, e->y - mouse_last_y);
     }
     mouse_last_x = e->x;
     mouse_last_y = e->y;
     mouse_have_last = true;
-    ui_mouse_move(data, (float)e->x, (float)e->y);
+    engine_mouse(GUI_MOUSE_POSITION, e->x, e->y);
+    int edge = resize_edge(w, e->x, e->y);
+    if (edge < 0) {
+        ui_mouse_move(data, (float)e->x, (float)e->y);
+    }
+    resize_cursor(w, data, edge);
+    return TRUE;
+}
+
+static gboolean on_scroll(GtkWidget *w, GdkEventScroll *e, gpointer data) {
+    (void)w;
+    (void)data;
+    switch (e->direction) {
+    case GDK_SCROLL_UP:    engine_mouse(GUI_MOUSE_SCROLL, 0, -1); break;
+    case GDK_SCROLL_DOWN:  engine_mouse(GUI_MOUSE_SCROLL, 0, 1); break;
+    case GDK_SCROLL_LEFT:  engine_mouse(GUI_MOUSE_SCROLL, -1, 0); break;
+    case GDK_SCROLL_RIGHT: engine_mouse(GUI_MOUSE_SCROLL, 1, 0); break;
+    default:               return FALSE;
+    }
     return TRUE;
 }
 
@@ -268,6 +404,13 @@ static const char *key_name(GtkWidget *w, GdkEventKey *e, char buf[8]) {
     guint keyval = e->keyval;
     gdk_keymap_translate_keyboard_state(gdk_keymap_get_for_display(gtk_widget_get_display(w)),
                                         e->hardware_keycode, 0, e->group, &keyval, NULL, NULL, NULL);
+    if (keyval >= GDK_KEY_KP_Space && keyval <= GDK_KEY_KP_Equal) {
+        keyval = e->keyval; // the keypad follows Num Lock
+    }
+    if (keyval >= GDK_KEY_F1 && keyval <= GDK_KEY_F12) {
+        snprintf(buf, 8, "f%u", keyval - GDK_KEY_F1 + 1);
+        return buf;
+    }
     switch (keyval) {
     case GDK_KEY_space:                         return "space";
     case GDK_KEY_Shift_L: case GDK_KEY_Shift_R:     return "shift";
@@ -277,10 +420,21 @@ static const char *key_name(GtkWidget *w, GdkEventKey *e, char buf[8]) {
     case GDK_KEY_Escape:                        return "escape";
     case GDK_KEY_Tab:                           return "tab";
     case GDK_KEY_BackSpace:                     return "backspace";
-    case GDK_KEY_Up:                            return "up";
-    case GDK_KEY_Down:                          return "down";
-    case GDK_KEY_Left:                          return "left";
-    case GDK_KEY_Right:                         return "right";
+    case GDK_KEY_Up: case GDK_KEY_KP_Up:               return "up";
+    case GDK_KEY_Down: case GDK_KEY_KP_Down:           return "down";
+    case GDK_KEY_Left: case GDK_KEY_KP_Left:           return "left";
+    case GDK_KEY_Right: case GDK_KEY_KP_Right:         return "right";
+    case GDK_KEY_Delete: case GDK_KEY_KP_Delete:       return "delete";
+    case GDK_KEY_Insert: case GDK_KEY_KP_Insert:       return "insert";
+    case GDK_KEY_Home: case GDK_KEY_KP_Home:           return "home";
+    case GDK_KEY_End: case GDK_KEY_KP_End:             return "end";
+    case GDK_KEY_Page_Up: case GDK_KEY_KP_Page_Up:     return "pageup";
+    case GDK_KEY_Page_Down: case GDK_KEY_KP_Page_Down: return "pagedown";
+    case GDK_KEY_dead_acute:                        return "\u00b4";
+    case GDK_KEY_dead_grave:                        return "`";
+    case GDK_KEY_dead_tilde:                        return "~";
+    case GDK_KEY_dead_circumflex:                   return "^";
+    case GDK_KEY_dead_diaeresis:                    return "\u00a8";
     }
     gunichar c = g_unichar_tolower(gdk_keyval_to_unicode(keyval));
     if (c <= 0x20 || c == 0x7F) {
@@ -322,9 +476,16 @@ static gboolean on_focus_out(GtkWidget *w, GdkEventFocus *e, gpointer data) {
     (void)w;
     (void)e;
     ui_window_focus(data, false);
-    engine_key(NULL, false);
+    engine_release_keys();
     mouse_set_lock(w, data, false);
     return FALSE;
+}
+
+// The window's activation, not the area's focus: a browser child taking the keyboard keeps the pad working.
+static void on_active_changed(GObject *window, GParamSpec *spec, gpointer data) {
+    (void)spec;
+    (void)data;
+    engine_gamepad_focus(gtk_window_is_active(GTK_WINDOW(window)));
 }
 
 static float clampf(float v, float min, float max) {
@@ -354,6 +515,8 @@ static void apply_limits(GtkWindow *window, float min_w, float min_h, float max_
         g.max_height = max_h > 0 ? to_px(max_h) : G_MAXSHORT;
         hints |= GDK_HINT_MAX_SIZE;
     }
+    window_geometry = g;
+    window_hints = hints;
     if (hints) {
         gtk_window_set_geometry_hints(window, NULL, &g, hints);
     }
@@ -390,15 +553,34 @@ void engine_start(App *app) {
                                 to_px(clampf(app->style.height, min_h, max_h)));
     apply_limits(GTK_WINDOW(window), min_w, min_h, max_w, max_h);
     g_signal_connect(window, "destroy", G_CALLBACK(gtk_main_quit), NULL);
+    g_signal_connect(window, "notify::is-active", G_CALLBACK(on_active_changed), NULL);
+
+    if (app->frameless) {
+        gtk_window_set_decorated(GTK_WINDOW(window), FALSE);
+    }
+    if (app->transparent) {
+        GdkScreen *screen = gtk_widget_get_screen(window);
+        GdkVisual *visual = gdk_screen_get_rgba_visual(screen);
+        if (visual && gdk_screen_is_composited(screen)) {
+            gtk_widget_set_visual(window, visual);
+            gtk_widget_set_app_paintable(window, TRUE);
+        } else {
+            fprintf(stderr, "gui: este desktop não tem composição, a janela fica opaca\n");
+        }
+    }
 
     GtkWidget *area = gtk_drawing_area_new();
     gtk_widget_set_can_focus(area, TRUE);
     gtk_widget_add_events(area, GDK_BUTTON_PRESS_MASK | GDK_BUTTON_RELEASE_MASK | GDK_POINTER_MOTION_MASK |
                                 GDK_LEAVE_NOTIFY_MASK | GDK_KEY_PRESS_MASK | GDK_KEY_RELEASE_MASK |
-                                GDK_FOCUS_CHANGE_MASK);
+                                GDK_FOCUS_CHANGE_MASK | GDK_SCROLL_MASK);
     gtk_container_add(GTK_CONTAINER(window), area);
 
-    Ui *ui = ui_create(area, app, engine_async_handler(), engine_change_handler());
+    // An opaque window keeps the theme background, so it must not clear it to the app color.
+    App seen = *app;
+    seen.transparent = gtk_widget_get_app_paintable(window);
+
+    Ui *ui = ui_create(area, &seen, engine_async_handler(), engine_change_handler());
     if (ui) {
         g_signal_connect(area, "draw", G_CALLBACK(on_draw), ui);
         g_signal_connect(area, "size-allocate", G_CALLBACK(on_size_allocate), ui);
@@ -406,6 +588,7 @@ void engine_start(App *app) {
         g_signal_connect(area, "button-press-event", G_CALLBACK(on_button_press), ui);
         g_signal_connect(area, "button-release-event", G_CALLBACK(on_button_release), ui);
         g_signal_connect(area, "motion-notify-event", G_CALLBACK(on_motion), ui);
+        g_signal_connect(area, "scroll-event", G_CALLBACK(on_scroll), ui);
         g_signal_connect(area, "leave-notify-event", G_CALLBACK(on_leave), ui);
         g_signal_connect(area, "grab-broken-event", G_CALLBACK(on_grab_broken), ui);
         g_signal_connect(area, "key-press-event", G_CALLBACK(on_key_press), ui);
@@ -418,6 +601,13 @@ void engine_start(App *app) {
 
     engine_ui = ui;
     engine_area = area;
+    engine_toplevel = GTK_WINDOW(window);
+    window_frameless = app->frameless;
+    window_fullscreen = false;
+    resize_hover = -1;
+    if (app->fullscreen) {
+        set_fullscreen(true);
+    }
     pthread_mutex_lock(&engine_lock);
     engine_running = ui != NULL;
     pthread_mutex_unlock(&engine_lock);
@@ -427,6 +617,7 @@ void engine_start(App *app) {
 
     AsyncScheduler *scheduler =
         async_scheduler_start(app->async_tasks, app->async_tasks_len, engine_async_handler());
+    gamepad_start();
 
     gtk_main();
 
@@ -434,6 +625,7 @@ void engine_start(App *app) {
     // command still queued for one can reach it.
     web_shutdown();
     async_scheduler_stop(scheduler);
+    gamepad_stop();
 
     pthread_mutex_lock(&engine_lock);
     engine_running = false;
@@ -442,6 +634,7 @@ void engine_start(App *app) {
     // No new text updates can be queued now; run the queued ones so they free themselves.
     engine_ui = NULL;
     engine_area = NULL;
+    engine_toplevel = NULL;
     ui_destroy(ui);
     while (g_main_context_pending(NULL)) {
         g_main_context_iteration(NULL, FALSE);
@@ -566,6 +759,14 @@ void engine_web(uint64_t view_id, int32_t op, const char *arg, size_t arg_len) {
     if (!running) {
         free(c);
     }
+}
+
+void engine_window_command(int32_t command) {
+    pthread_mutex_lock(&engine_lock);
+    if (engine_running) {
+        g_idle_add(on_window_command, GINT_TO_POINTER(command));
+    }
+    pthread_mutex_unlock(&engine_lock);
 }
 
 void engine_set_mouse_lock(bool lock) {

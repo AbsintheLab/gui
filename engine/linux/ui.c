@@ -95,6 +95,8 @@ struct Ui {
     ptrdiff_t     pressed;
     ptrdiff_t     hot;
     bool          track;
+    bool          app_drag;
+    bool          transparent;
     Cursor        app_cursor;
     Cursor        cursor_kind;
     ptrdiff_t     focused;
@@ -899,6 +901,20 @@ static ptrdiff_t hit_test(Ui *ui, float x, float y) {
     return -1;
 }
 
+// Whether a press here moves the window: the nearest element that answers to the mouse wins.
+static bool drag_hit(const Ui *ui, ptrdiff_t hit) {
+    for (ptrdiff_t i = hit; i >= 0; i = ui->nodes[i].parent) {
+        const Node *n = &ui->nodes[i];
+        if (n->on_click || n->kind == ELEMENT_INPUT || n->kind == ELEMENT_BUTTON) {
+            return false;
+        }
+        if (n->style.drag) {
+            return true;
+        }
+    }
+    return ui->app_drag;
+}
+
 static Cursor cursor_at(const Ui *ui, ptrdiff_t idx) {
     for (ptrdiff_t i = idx; i >= 0; i = ui->nodes[i].parent) {
         const Node *n = &ui->nodes[i];
@@ -1105,6 +1121,8 @@ Ui *ui_create(GtkWidget *widget, const App *app, AsyncHandler handler, ChangeHan
     g_object_unref(probe);
 
     ui->app_cursor = app->style.cursor;
+    ui->app_drag = app->style.drag != 0;
+    ui->transparent = app->transparent;
     ui->fps = app->fps > 0 ? app->fps : 0;
     if (!build_nodes(ui, app->children, app->children_len)) {
         ui_destroy(ui);
@@ -1157,7 +1175,14 @@ void ui_paint(Ui *ui, cairo_t *cr) {
         layout(ui, client_width(ui), client_height(ui));
     }
     // The window's theme background is already painted below; blend the app color over it.
-    if (visible(ui->background)) {
+    // A transparent window has no theme background, so the app color replaces what was there.
+    if (ui->transparent) {
+        cairo_save(cr);
+        cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
+        set_color(cr, ui->background, 1);
+        cairo_paint(cr);
+        cairo_restore(cr);
+    } else if (visible(ui->background)) {
         set_color(cr, ui->background, 1);
         cairo_paint(cr);
     }
@@ -1168,6 +1193,10 @@ void ui_paint(Ui *ui, cairo_t *cr) {
 
 void ui_resize(Ui *ui, int width, int height) {
     layout(ui, (float)width, (float)height);
+}
+
+bool ui_drag_at(Ui *ui, float x, float y) {
+    return drag_hit(ui, hit_test(ui, x, y));
 }
 
 void ui_mouse_down(Ui *ui, float x, float y) {

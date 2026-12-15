@@ -53,6 +53,7 @@ typedef struct {
     float margin_left;
     int32_t z_index;
     Cursor  cursor;
+    int32_t drag; // dragging it moves the window
 } Style;
 
 #endif

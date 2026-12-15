@@ -6,6 +6,9 @@ static KeyHandler    key_handler;
 static MouseHandler  mouse_handler;
 static WebHandler    web_handler;
 
+static GamepadHandler      gamepad_handler;
+static GamepadFocusHandler gamepad_focus_handler;
+
 void engine_set_async_handler(AsyncHandler handler) {
     async_handler = handler;
 }
@@ -31,8 +34,14 @@ KeyHandler engine_key_handler(void) {
 }
 
 void engine_key(const char *key, bool down) {
-    if (key_handler && (key || !down)) {
+    if (key_handler && key) {
         key_handler(key, down);
+    }
+}
+
+void engine_release_keys(void) {
+    if (key_handler) {
+        key_handler(NULL, false);
     }
 }
 
@@ -40,9 +49,26 @@ void engine_set_mouse_handler(MouseHandler handler) {
     mouse_handler = handler;
 }
 
-void engine_mouse(double dx, double dy, bool locked) {
+void engine_mouse(int32_t kind, double x, double y) {
     if (mouse_handler) {
-        mouse_handler(dx, dy, locked);
+        mouse_handler(kind, x, y);
+    }
+}
+
+void engine_set_gamepad_handlers(GamepadHandler changed, GamepadFocusHandler focus) {
+    gamepad_handler = changed;
+    gamepad_focus_handler = focus;
+}
+
+void engine_gamepad(int32_t index, GamepadState *state) {
+    if (gamepad_handler) {
+        gamepad_handler(index, state);
+    }
+}
+
+void engine_gamepad_focus(bool focused) {
+    if (gamepad_focus_handler) {
+        gamepad_focus_handler(focused);
     }
 }
 

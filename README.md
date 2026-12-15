@@ -63,3 +63,58 @@ musica.Pause() // Resume continua de onde parou; Stop volta ao início
 audio.SetVolume(50) // volume geral
 ```
 Por enquanto não há som posicional (ligado à câmera ou a uma instância do Vulkan) nem vários toques ao mesmo tempo do mesmo `Sound`: um novo `Play` reinicia o anterior.
+
+### 5. Teclado e mouse
+Teclado e mouse são consultados em qualquer callback, normalmente no `OnFrame`. O nome de uma tecla é o caractere que ela digita sem modificadores (`"w"`, `"1"`, `","`) ou `space`, `shift`, `ctrl`, `alt`, `enter`, `escape`, `tab`, `backspace`, `delete`, `insert`, `home`, `end`, `pageup`, `pagedown`, `up`, `down`, `left`, `right` e `f1` a `f12`. Os botões do mouse são teclas: `mouseleft`, `mouseright` e `mousemiddle`. Um nome que não existe dá `panic`.
+```go
+mouse := app.Mouse()
+app.OnFrame(func(dt float64) {
+    if app.Key("w").Pressed() { /* segurando */ }
+    if app.Key("space").Click() { /* uma vez por aperto */ }
+    if app.Key("e").Hold(time.Second) { /* segurou por 1s */ }
+
+    x, y := mouse.Position() // a partir do canto superior esquerdo da janela
+    dx, dy := mouse.Move()   // movimento desde a última chamada
+    _, roda := mouse.Scroll() // positivo rola para baixo
+    _, _, _, _, _ = x, y, dx, dy, roda
+})
+```
+`mouse.Lock()` esconde o cursor e o prende na janela, para câmeras; `Escape` solta. O que é digitado num `Input` focado não conta como tecla.
+
+### 6. Controles
+`app.Gamepad(0)` a `app.Gamepad(3)` são consultados como o teclado, e os botões têm `Pressed`, `Click` e `Hold`. Os botões são `a`, `b`, `x`, `y` (posições do Xbox), `lb`, `rb`, `lt`, `rt` (os gatilhos como botão), `back`, `start`, `ls`, `rs` (cliques dos sticks), `up`, `down`, `left` e `right` (direcional). Um nome que não existe dá `panic`.
+```go
+pad := app.Gamepad(0)
+app.OnFrame(func(dt float64) {
+    if pad.Key("a").Click() { pular() }
+    if pad.Key("start").Hold(time.Second) { sair() }
+
+    x, y := pad.LeftStick()   // -1 a 1; direita e baixo são positivos
+    rx, ry := pad.RightStick()
+    lt, rt := pad.Triggers()  // 0 a 1
+    conectado := pad.Connected()
+    _, _, _, _, _, _, _ = x, y, rx, ry, lt, rt, conectado
+})
+```
+Os sticks já vêm com zona morta. Quando a janela perde o foco, todos os botões são soltos e sticks e gatilhos zeram; um botão ainda segurado na volta só conta depois de apertado de novo. O controle pode ser ligado e desligado com a janela aberta.
+
+- Windows: XInput, só controles compatíveis com Xbox. DualSense e outros não aparecem.
+- Linux: evdev (`/dev/input`), com o mapeamento dos controles Xbox; em outros controles `x` e `y` podem vir trocados. O usuário precisa de permissão de leitura no dispositivo, que uma sessão de desktop normalmente já dá; se não der, entre no grupo `input`.
+
+### 7. Janela: tela cheia, sem barra e transparente
+```go
+app := gui.New().SetFrameless(true).SetTransparent(true)
+
+barra := app.Nav(&gui.Styles{Height: 40, BackgroundColor: "#202124ee", Color: "#fff", Drag: true})
+barra.Button(nil).SetText("—").OnClick(app.Minimize)
+barra.Button(nil).SetText("▢").OnClick(app.Maximize)
+barra.Button(nil).SetText("✕").OnClick(app.Close)
+
+app.Button(nil).SetText("tela cheia").OnClick(func() { app.SetFullscreen(!app.Fullscreen()) })
+app.Start()
+```
+- `SetFullscreen(true)` cobre o monitor inteiro, inclusive a barra de tarefas, e pode ser chamado antes do `Start` ou com a janela aberta. Nenhuma tecla sai sozinha: se quiser `Escape` ou `F11`, trate no `OnFrame`.
+- `SetFrameless(true)` tira a barra de título e as bordas que o sistema coloca. A janela continua redimensionando pelas bordas. `Styles{Drag: true}` faz o elemento (e o que está dentro dele, menos botões e inputs) mover a janela; duplo clique nele maximiza. No estilo do `App`, o fundo todo arrasta.
+- `SetTransparent(true)` deixa o desktop aparecer conforme o alfa das cores: sem `BackgroundColor` o fundo fica invisível, com `#00000080` fica escurecido. As áreas invisíveis continuam recebendo os cliques. No Linux precisa de um desktop com composição; sem ela a janela fica opaca.
+- `SetFrameless` e `SetTransparent` valem a partir do `Start`.
+- Um `WebView` é sempre opaco, e nas bordas cobertas por ele a janela sem barra não redimensiona.

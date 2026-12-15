@@ -3,6 +3,7 @@ package gui
 /*
 #cgo CFLAGS: -I${SRCDIR}/engine/shared/vulkan/include
 #cgo windows CPPFLAGS: -DUNICODE -D_UNICODE -DWIN32_LEAN_AND_MEAN -DCOBJMACROS -D_WIN32_WINNT=0x0A00
+#cgo windows LDFLAGS: -lgdi32
 #cgo linux,!android pkg-config: gtk+-3.0
 #cgo linux,!android LDFLAGS: -lm -ldl
 
@@ -67,6 +68,7 @@ type App struct {
 	mounted     *mounter
 	frame       func(dt float64)
 	pointerLock bool
+	fullscreen  atomic.Bool
 }
 
 type children struct {
@@ -157,6 +159,7 @@ type Styles struct {
 	MarginDown            float32
 	ZIndex                int
 	Cursor                string
+	Drag                  bool // dragging it moves the window; buttons and inputs inside keep working
 	Hover                 *Styles
 }
 
@@ -213,6 +216,53 @@ func (a *App) SetMinWidth(width float32) *App {
 func (a *App) SetMinHeight(height float32) *App {
 	a.style.MinHeight = height
 	return a
+}
+
+// SetFullscreen makes the window cover its whole monitor, without title bar or taskbar.
+// It works before Start and while the window is open; no key leaves it unless the app does.
+func (a *App) SetFullscreen(on bool) *App {
+	a.fullscreen.Store(on)
+	command := C.int32_t(C.GUI_WINDOW_RESTORE)
+	if on {
+		command = C.GUI_WINDOW_FULLSCREEN
+	}
+	C.engine_window_command(command)
+	return a
+}
+
+// Fullscreen reports what the last SetFullscreen asked for.
+func (a *App) Fullscreen() bool {
+	return a.fullscreen.Load()
+}
+
+// SetFrameless removes the title bar and borders the system puts around the window.
+// The window still resizes by its edges; give an element Styles{Drag: true} to move it,
+// and use Close, Minimize and Maximize for your own buttons. Call it before Start.
+func (a *App) SetFrameless(on bool) *App {
+	a.c.frameless = C.bool(on)
+	return a
+}
+
+// SetTransparent lets the desktop show through wherever the window is not opaque, following
+// the alpha of the colors: without a BackgroundColor the background is invisible.
+// On Linux it needs a desktop with compositing. Call it before Start.
+func (a *App) SetTransparent(on bool) *App {
+	a.c.transparent = C.bool(on)
+	return a
+}
+
+// Close closes the window, which makes Start return.
+func (a *App) Close() {
+	C.engine_window_command(C.GUI_WINDOW_CLOSE)
+}
+
+func (a *App) Minimize() {
+	C.engine_window_command(C.GUI_WINDOW_MINIMIZE)
+}
+
+// Maximize maximizes the window, or restores it if it already is.
+func (a *App) Maximize() {
+	C.engine_window_command(C.GUI_WINDOW_MAXIMIZE)
 }
 
 // SetFPS caps how often the window redraws continuously (Vulkan views) and sets
@@ -619,7 +669,13 @@ func (s Styles) toC(inheritedColor, defaultDisplay string) (C.Style, error) {
 		return C.Style{}, err
 	}
 
+	drag := C.int32_t(0)
+	if s.Drag {
+		drag = 1
+	}
+
 	return C.Style{
+		drag:                       drag,
 		display:                    display,
 		width:                      C.float(s.Width),
 		height:                     C.float(s.Height),

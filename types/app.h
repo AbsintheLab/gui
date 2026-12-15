@@ -26,22 +26,51 @@ typedef struct {
     size_t      async_tasks_len;
     int32_t     fps; // cap for continuous redraws (Vulkan views); 0 = follow the display
     bool        pointer_lock; // the app may lock the mouse (Linux prefers X11 so it can)
+    bool        fullscreen;
+    bool        frameless;    // no title bar or borders from the system
+    bool        transparent;  // the desktop shows through the alpha of what the window draws
 } App;
 
 typedef void (*AsyncHandler)(uintptr_t fn_id);
 typedef void (*ChangeHandler)(uintptr_t fn_id, const char *value);
 // key is a lowercase name ("w", "space", "up"...); NULL with down = false releases every key.
 typedef void (*KeyHandler)(const char *key, bool down);
-// Mouse movement since the last call, and whether the pointer is locked now.
-typedef void (*MouseHandler)(double dx, double dy, bool locked);
+// x and y by kind: movement since the last GUI_MOUSE_MOVE, the cursor in logical pixels, wheel
+// notches (right and down positive), or, for GUI_MOUSE_LOCK, x = 1 while the pointer is locked.
+enum { GUI_MOUSE_MOVE, GUI_MOUSE_POSITION, GUI_MOUSE_SCROLL, GUI_MOUSE_LOCK };
+typedef void (*MouseHandler)(int32_t kind, double x, double y);
 // An event of the browser with this id: kind is a WEB_EVENT_* and data its text.
 typedef void (*WebHandler)(uint64_t view_id, int32_t kind, const char *data);
+
+#define GUI_GAMEPADS 4
+// Bits of GamepadState.buttons.
+enum {
+    GUI_PAD_A = 1 << 0,     GUI_PAD_B = 1 << 1,     GUI_PAD_X = 1 << 2,      GUI_PAD_Y = 1 << 3,
+    GUI_PAD_LB = 1 << 4,    GUI_PAD_RB = 1 << 5,    GUI_PAD_LT = 1 << 6,     GUI_PAD_RT = 1 << 7,
+    GUI_PAD_BACK = 1 << 8,  GUI_PAD_START = 1 << 9, GUI_PAD_LS = 1 << 10,    GUI_PAD_RS = 1 << 11,
+    GUI_PAD_UP = 1 << 12,   GUI_PAD_DOWN = 1 << 13, GUI_PAD_LEFT = 1 << 14,  GUI_PAD_RIGHT = 1 << 15,
+};
+// Sticks go from -1 to 1, right and down positive; triggers from 0 to 1.
+typedef struct {
+    bool     connected;
+    uint32_t buttons;
+    float    lx, ly, rx, ry;
+    float    lt, rt;
+} GamepadState;
+// Called from the gamepad thread when the pad in slot index changes.
+typedef void (*GamepadHandler)(int32_t index, GamepadState *state);
+typedef void (*GamepadFocusHandler)(bool focused);
 
 void engine_set_async_handler(AsyncHandler handler);
 void engine_set_change_handler(ChangeHandler handler);
 void engine_set_key_handler(KeyHandler handler);
 void engine_set_mouse_handler(MouseHandler handler);
 void engine_set_web_handler(WebHandler handler);
+void engine_set_gamepad_handlers(GamepadHandler changed, GamepadFocusHandler focus);
+
+enum { GUI_WINDOW_CLOSE, GUI_WINDOW_MINIMIZE, GUI_WINDOW_MAXIMIZE, GUI_WINDOW_FULLSCREEN, GUI_WINDOW_RESTORE };
+// Queues a GUI_WINDOW_* for the open window; GUI_WINDOW_MAXIMIZE toggles.
+void engine_window_command(int32_t command);
 
 // Hides the cursor and keeps it in the window, reporting only movement. Escape or losing focus unlocks.
 void engine_set_mouse_lock(bool lock);

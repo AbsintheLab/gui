@@ -30,6 +30,10 @@ void engine_set_camera(uint64_t id, const SceneCamera *camera) {
     (void)camera;
 }
 
+void engine_window_command(int32_t command) {
+    (void)command;
+}
+
 void engine_set_mouse_lock(bool lock) {
     (void)lock;
 }

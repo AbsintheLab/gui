@@ -1,4 +1,5 @@
 #include "engine/windows/platform.h"
+#include <dwmapi.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -6,6 +7,7 @@
 
 #include "engine/windows/utf8.c"
 #include "engine/windows/async.c"
+#include "engine/windows/gamepad.c"
 #include "engine/shared/vulkan/vk.c"
 #include "engine/shared/audio/audio.c"
 #include "engine/shared/webview/webview.c"
@@ -28,6 +30,8 @@
 #define WM_GUI_CAMERA   (WM_APP + 4)
 #define WM_GUI_MOUSE    (WM_APP + 5)
 #define WM_GUI_WEB      (WM_APP + 7)
+#define WM_GUI_WINDOW   (WM_APP + 8)
+#define RESIZE_BORDER   6.0f
 
 typedef struct {
     uintptr_t id;
@@ -95,7 +99,7 @@ static void mouse_set_lock(HWND hwnd, bool lock) {
     }
     mouse_locked = lock;
     mouse_have_last = false;
-    engine_mouse(0, 0, lock);
+    engine_mouse(GUI_MOUSE_LOCK, lock, 0);
 }
 
 typedef BOOL (WINAPI *SetProcessDpiAwarenessContextFn)(HANDLE);
@@ -111,6 +115,11 @@ typedef struct {
     float max_width;
     float max_height;
     Ui   *ui;
+    bool  frameless;
+    bool  transparent;
+    bool  fullscreen;
+    DWORD           restore_style;
+    WINDOWPLACEMENT restore_place;
 } Window;
 
 static void dpi_init(void) {
@@ -146,6 +155,12 @@ static SIZE outer_size(HWND hwnd, int client_w, int client_h, UINT dpi) {
     DWORD style = (DWORD)GetWindowLongPtrW(hwnd, GWL_STYLE);
     DWORD ex_style = (DWORD)GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
 
+    const Window *w = (const Window *)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+    if (w && w->frameless) {
+        SIZE client = { client_w, client_h };
+        return client;
+    }
+
     if (adjust_window_rect_for_dpi) {
         adjust_window_rect_for_dpi(&r, style, FALSE, ex_style, dpi);
     } else {
@@ -180,8 +195,102 @@ static void apply_limits(HWND hwnd, const Window *w, MINMAXINFO *mmi) {
     }
 }
 
-// Names a virtual key; letters and digits come out lowercase, so Shift+W is still "w".
-static const char *key_name(WPARAM vk, char buf[2]) {
+static bool monitor_of(HWND hwnd, MONITORINFO *mi) {
+    mi->cbSize = sizeof(*mi);
+    return GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), mi);
+}
+
+static void fit_monitor(HWND hwnd) {
+    MONITORINFO mi;
+    if (monitor_of(hwnd, &mi)) {
+        RECT r = mi.rcMonitor;
+        SetWindowPos(hwnd, HWND_TOP, r.left, r.top, r.right - r.left, r.bottom - r.top,
+                     SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+    }
+}
+
+static void set_fullscreen(HWND hwnd, Window *w, bool on) {
+    if (on == w->fullscreen) {
+        return;
+    }
+    if (on) {
+        w->restore_style = (DWORD)GetWindowLongPtrW(hwnd, GWL_STYLE);
+        w->restore_place.length = sizeof(w->restore_place);
+        GetWindowPlacement(hwnd, &w->restore_place);
+        w->fullscreen = true;
+        SetWindowLongPtrW(hwnd, GWL_STYLE, w->restore_style & ~(DWORD)(WS_OVERLAPPEDWINDOW | WS_MAXIMIZE));
+        fit_monitor(hwnd);
+    } else {
+        w->fullscreen = false;
+        SetWindowLongPtrW(hwnd, GWL_STYLE, w->restore_style | (GetWindowLongPtrW(hwnd, GWL_STYLE) & WS_VISIBLE));
+        SetWindowPlacement(hwnd, &w->restore_place);
+        SetWindowPos(hwnd, NULL, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+    }
+}
+
+static void window_command(HWND hwnd, Window *w, int32_t command) {
+    switch (command) {
+    case GUI_WINDOW_CLOSE:
+        PostMessageW(hwnd, WM_CLOSE, 0, 0);
+        break;
+    case GUI_WINDOW_MINIMIZE:
+        ShowWindow(hwnd, SW_MINIMIZE);
+        break;
+    case GUI_WINDOW_MAXIMIZE:
+        if (!w->fullscreen && (GetWindowLongPtrW(hwnd, GWL_STYLE) & WS_MAXIMIZEBOX)) {
+            ShowWindow(hwnd, IsZoomed(hwnd) ? SW_RESTORE : SW_MAXIMIZE);
+        }
+        break;
+    case GUI_WINDOW_FULLSCREEN:
+    case GUI_WINDOW_RESTORE:
+        set_fullscreen(hwnd, w, command == GUI_WINDOW_FULLSCREEN);
+        break;
+    }
+}
+
+// Without a system frame the window itself has to say where its resizing edges are.
+static LRESULT resize_edge(HWND hwnd, const Window *w, LPARAM lp) {
+    if (!w->frameless || w->fullscreen || IsZoomed(hwnd) ||
+        !(GetWindowLongPtrW(hwnd, GWL_STYLE) & WS_THICKFRAME)) {
+        return HTCLIENT;
+    }
+    RECT r;
+    GetWindowRect(hwnd, &r);
+    int x = (short)LOWORD(lp), y = (short)HIWORD(lp);
+    int border = to_px(RESIZE_BORDER, window_dpi(hwnd));
+    bool left = x < r.left + border, right = x >= r.right - border;
+    bool top = y < r.top + border, bottom = y >= r.bottom - border;
+    if (top) {
+        return left ? HTTOPLEFT : right ? HTTOPRIGHT : HTTOP;
+    }
+    if (bottom) {
+        return left ? HTBOTTOMLEFT : right ? HTBOTTOMRIGHT : HTBOTTOM;
+    }
+    return left ? HTLEFT : right ? HTRIGHT : HTCLIENT;
+}
+
+// DWM honors the alpha of what the window draws when blur-behind is on for an empty region.
+static void enable_transparency(HWND hwnd) {
+    HMODULE dll = LoadLibraryExW(L"dwmapi.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!dll) {
+        return;
+    }
+    typedef HRESULT (WINAPI *BlurBehindFn)(HWND, const DWM_BLURBEHIND *);
+    BlurBehindFn blur_behind = (BlurBehindFn)load_proc(dll, "DwmEnableBlurBehindWindow");
+    HRGN region = CreateRectRgn(0, 0, -1, -1);
+    if (blur_behind && region) {
+        DWM_BLURBEHIND bb = { .dwFlags = DWM_BB_ENABLE | DWM_BB_BLURREGION, .fEnable = TRUE, .hRgnBlur = region };
+        blur_behind(hwnd, &bb);
+    }
+    if (region) {
+        DeleteObject(region);
+    }
+    FreeLibrary(dll);
+}
+
+// Names a virtual key without modifiers, so Shift+W is still "w".
+static const char *key_name(WPARAM vk, char buf[8]) {
     switch (vk) {
     case VK_SPACE:   return "space";
     case VK_SHIFT:   return "shift";
@@ -195,13 +304,31 @@ static const char *key_name(WPARAM vk, char buf[2]) {
     case VK_DOWN:    return "down";
     case VK_LEFT:    return "left";
     case VK_RIGHT:   return "right";
+    case VK_DELETE:  return "delete";
+    case VK_INSERT:  return "insert";
+    case VK_HOME:    return "home";
+    case VK_END:     return "end";
+    case VK_PRIOR:   return "pageup";
+    case VK_NEXT:    return "pagedown";
     }
     if ((vk >= 'A' && vk <= 'Z') || (vk >= '0' && vk <= '9')) {
         buf[0] = (char)(vk >= 'A' ? vk - 'A' + 'a' : vk);
         buf[1] = '\0';
         return buf;
     }
-    return NULL;
+    if (vk >= VK_F1 && vk <= VK_F12) {
+        snprintf(buf, 8, "f%d", (int)(vk - VK_F1 + 1));
+        return buf;
+    }
+    // Punctuation and keypad: the character the key types on the current layout.
+    wchar_t c = (wchar_t)(MapVirtualKeyW((UINT)vk, MAPVK_VK_TO_CHAR) & 0xFFFF);
+    if (c <= 0x20 || c == 0x7F) {
+        return NULL;
+    }
+    CharLowerBuffW(&c, 1);
+    int len = WideCharToMultiByte(CP_UTF8, 0, &c, 1, buf, 7, NULL, NULL);
+    buf[len] = '\0';
+    return len > 0 ? buf : NULL;
 }
 
 // A sent message overtakes the posted ones, so whoever handles one runs the queue first to keep
@@ -224,9 +351,39 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
 
     case WM_GETMINMAXINFO:
-        if (w) {
+        if (w && !w->fullscreen) {
             apply_limits(hwnd, w, (MINMAXINFO *)lp);
             return 0;
+        }
+        break;
+
+    case WM_NCCALCSIZE:
+        // The whole window is client area. A maximized one hangs over the screen by the size
+        // of the frame it no longer has, so it is brought back to the work area.
+        if (w && w->frameless && wp) {
+            MONITORINFO mi;
+            if (!w->fullscreen && IsZoomed(hwnd) && monitor_of(hwnd, &mi)) {
+                ((NCCALCSIZE_PARAMS *)lp)->rgrc[0] = mi.rcWork;
+            }
+            return 0;
+        }
+        break;
+
+    case WM_NCHITTEST:
+        if (w && w->frameless) {
+            return resize_edge(hwnd, w, lp);
+        }
+        break;
+
+    case WM_GUI_WINDOW:
+        if (w) {
+            window_command(hwnd, w, (int32_t)wp);
+        }
+        return 0;
+
+    case WM_DISPLAYCHANGE:
+        if (w && w->fullscreen) {
+            fit_monitor(hwnd);
         }
         break;
 
@@ -246,6 +403,10 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         const RECT *r = (const RECT *)lp;
         if (w && w->ui) {
             ui_set_dpi(w->ui, HIWORD(wp));
+        }
+        if (w && w->fullscreen) {
+            fit_monitor(hwnd);
+            return 0;
         }
         SetWindowPos(hwnd, NULL, r->left, r->top, r->right - r->left, r->bottom - r->top,
                      SWP_NOZORDER | SWP_NOACTIVATE);
@@ -291,7 +452,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             GetRawInputData((HRAWINPUT)lp, RID_INPUT, &ri, &size, sizeof(RAWINPUTHEADER)) != (UINT)-1 &&
             ri.header.dwType == RIM_TYPEMOUSE && !(ri.data.mouse.usFlags & MOUSE_MOVE_ABSOLUTE) &&
             (ri.data.mouse.lLastX != 0 || ri.data.mouse.lLastY != 0)) {
-            engine_mouse(ri.data.mouse.lLastX, ri.data.mouse.lLastY, true);
+            engine_mouse(GUI_MOUSE_MOVE, ri.data.mouse.lLastX, ri.data.mouse.lLastY);
         }
         break; // DefWindowProc releases the raw input buffer
     }
@@ -317,6 +478,11 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         free(c);
         return 0;
     }
+
+    // Activation, not keyboard focus: a browser child taking the keyboard keeps the pad working.
+    case WM_ACTIVATE:
+        engine_gamepad_focus(LOWORD(wp) != WA_INACTIVE);
+        break;
 
     case WM_DESTROY:
         web_shutdown();
@@ -357,6 +523,18 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         break;
 
     case WM_LBUTTONDOWN:
+    case WM_LBUTTONDBLCLK:
+        // The system runs the move, so snapping works; it swallows the release, so the button is not reported.
+        if (!mouse_locked && !w->fullscreen && ui_drag_at(w->ui, (short)LOWORD(lp), (short)HIWORD(lp))) {
+            SetFocus(hwnd);
+            if (msg == WM_LBUTTONDBLCLK) {
+                window_command(hwnd, w, GUI_WINDOW_MAXIMIZE);
+            } else {
+                ReleaseCapture();
+                SendMessageW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION, 0);
+            }
+            return 0;
+        }
         // A browser child may hold the keyboard focus; clicking the window takes it back.
         if (GetFocus() != hwnd) {
             SetFocus(hwnd);
@@ -389,12 +567,22 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         int x = (short)LOWORD(lp), y = (short)HIWORD(lp);
         if (mouse_have_last) {
-            engine_mouse(x - mouse_last_x, y - mouse_last_y, false);
+            engine_mouse(GUI_MOUSE_MOVE, x - mouse_last_x, y - mouse_last_y);
         }
         mouse_last_x = x;
         mouse_last_y = y;
         mouse_have_last = true;
+        double scale = (double)BASE_DPI / window_dpi(hwnd);
+        engine_mouse(GUI_MOUSE_POSITION, x * scale, y * scale);
         ui_mouse_move(w->ui, x, y);
+        return 0;
+    }
+
+    case WM_MOUSEWHEEL:
+    case WM_MOUSEHWHEEL: {
+        double notches = (double)(short)HIWORD(wp) / WHEEL_DELTA;
+        // A positive vertical delta is the wheel rolling away, which scrolls up.
+        engine_mouse(GUI_MOUSE_SCROLL, msg == WM_MOUSEHWHEEL ? notches : 0, msg == WM_MOUSEWHEEL ? -notches : 0);
         return 0;
     }
 
@@ -406,6 +594,13 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_CAPTURECHANGED:
         ui_cancel_press(w->ui);
         return 0;
+
+    case WM_SYSCOMMAND:
+        // Alt or F10 alone would open the window menu, which swallows the keys that follow.
+        if ((wp & 0xFFF0) == SC_KEYMENU && lp == 0) {
+            return 0;
+        }
+        break;
 
     case WM_CHAR:
         ui_char(w->ui, (wchar_t)wp);
@@ -419,14 +614,14 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         }
         if (!ui_input_focused(w->ui)) {
-            char buf[2];
+            char buf[8];
             engine_key(key_name(wp, buf), true);
         }
         break;
 
     case WM_SYSKEYDOWN:
         if (!ui_input_focused(w->ui)) {
-            char buf[2];
+            char buf[8];
             engine_key(key_name(wp, buf), true);
         }
         break; // DefWindowProc still handles Alt+F4 and the menu keys
@@ -434,7 +629,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_KEYUP:
     case WM_SYSKEYUP: {
         // Always report releases, so a key held before focusing an input is not stuck.
-        char buf[2];
+        char buf[8];
         engine_key(key_name(wp, buf), false);
         break;
     }
@@ -449,7 +644,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
     case WM_KILLFOCUS:
         ui_window_focus(w->ui, false);
-        engine_key(NULL, false);
+        engine_release_keys();
         mouse_set_lock(hwnd, false);
         return 0;
 
@@ -510,6 +705,8 @@ void engine_start(App *app) {
         .min_height = app->style.min_height,
         .max_width  = app->style.max_width,
         .max_height = app->style.max_height,
+        .frameless   = app->frameless,
+        .transparent = app->transparent,
     };
 
     if (win.max_width > 0 && win.max_width < win.min_width) {
@@ -537,7 +734,7 @@ void engine_start(App *app) {
 
     WNDCLASSEXW wc = {
         .cbSize        = sizeof(wc),
-        .style         = CS_HREDRAW | CS_VREDRAW,
+        .style         = CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS,
         .lpfnWndProc   = window_proc,
         .hInstance     = instance,
         .hIcon         = LoadIconW(NULL, IDI_APPLICATION),
@@ -568,12 +765,21 @@ void engine_start(App *app) {
 
     InterlockedExchangePointer((void *volatile *)&engine_window, hwnd);
 
+    if (win.transparent) {
+        enable_transparency(hwnd);
+    }
+    if (win.frameless) {
+        // The frame is only recalculated on request, and WM_NCCREATE already measured it.
+        SetWindowPos(hwnd, NULL, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
+    }
     place_window(hwnd, width, height);
+    set_fullscreen(hwnd, &win, app->fullscreen);
     ShowWindow(hwnd, SW_SHOWDEFAULT);
     UpdateWindow(hwnd);
 
     AsyncScheduler *scheduler =
         async_scheduler_start(app->async_tasks, app->async_tasks_len, engine_async_handler());
+    gamepad_start();
 
     MSG msg;
     while (GetMessageW(&msg, NULL, 0, 0) > 0) {
@@ -582,6 +788,7 @@ void engine_start(App *app) {
     }
 
     async_scheduler_stop(scheduler);
+    gamepad_stop();
 
     if (IsWindow(hwnd)) {
         DestroyWindow(hwnd);
@@ -673,6 +880,13 @@ void engine_set_camera(uint64_t id, const SceneCamera *camera) {
     u->camera = *camera;
     if (!PostMessageW(hwnd, WM_GUI_CAMERA, 0, (LPARAM)u)) {
         free(u);
+    }
+}
+
+void engine_window_command(int32_t command) {
+    HWND hwnd = engine_window;
+    if (hwnd) {
+        PostMessageW(hwnd, WM_GUI_WINDOW, (WPARAM)command, 0);
     }
 }
 

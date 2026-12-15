@@ -5,10 +5,14 @@ package gui
 */
 import "C"
 import (
+	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
+	"unicode/utf8"
 	"unsafe"
 
 	"github.com/AbsintheLab/gui/internal/web"
@@ -193,32 +197,60 @@ func guiKey(key *C.char, down C.bool) {
 	keys.Lock()
 	defer keys.Unlock()
 	if key == nil {
-		for _, k := range keys.state {
-			k.down = false
+		for name, k := range keys.state {
+			// Gamepad buttons follow the window's focus, not the keyboard's (see padFocus).
+			if !strings.HasPrefix(name, "pad") {
+				k.down = false
+			}
 		}
 		return
 	}
-	k := keyLocked(C.GoString(key))
+	setKeyLocked(C.GoString(key), bool(down))
+}
+
+// setKeyLocked records a press or release; keys must be locked.
+func setKeyLocked(name string, down bool) {
+	k := keyLocked(name)
 	switch {
-	case bool(down) && !k.down:
+	case down && !k.down:
 		k.down = true
 		k.since = time.Now()
 		k.presses++
-	case !bool(down):
+	case !down:
 		k.down = false
 	}
 }
 
 // Key is a keyboard key, polled from OnFrame, Async or any callback.
-// Names: letters and digits in lowercase ("w", "1"), "space", "shift", "ctrl", "alt",
-// "enter", "escape", "tab", "backspace", "up", "down", "left", "right".
+// Names: the character the key types without modifiers ("w", "1", ",", "-"), or "space", "shift",
+// "ctrl", "alt", "enter", "escape", "tab", "backspace", "delete", "insert", "home", "end",
+// "pageup", "pagedown", "up", "down", "left", "right", "f1" to "f12".
 // Typing into a focused Input does not count, and every key is released when the window loses focus.
 type Key struct {
 	name string
 }
 
+// Key panics on a name that no key has.
 func (a *App) Key(name string) Key {
-	return Key{strings.ToLower(name)}
+	key := strings.ToLower(name)
+	if !validKey(key) {
+		panic(fmt.Sprintf("gui: Key: a tecla %q não existe", name))
+	}
+	return Key{key}
+}
+
+var namedKeys = []string{
+	"space", "shift", "ctrl", "alt", "enter", "escape", "tab", "backspace",
+	"delete", "insert", "home", "end", "pageup", "pagedown", "up", "down", "left", "right",
+	"f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8", "f9", "f10", "f11", "f12",
+	"mouseleft", "mouseright", "mousemiddle",
+}
+
+func validKey(name string) bool {
+	if r, size := utf8.DecodeRuneInString(name); size > 0 && size == len(name) {
+		return unicode.IsGraphic(r) && !unicode.IsSpace(r)
+	}
+	return slices.Contains(namedKeys, name)
 }
 
 // Pressed reports whether the key is held down right now.
@@ -281,23 +313,35 @@ func (f *frameFunc) run() {
 
 var mouse = struct {
 	sync.Mutex
-	dx, dy float64
-	locked bool
+	dx, dy           float64
+	x, y             float64
+	scrollX, scrollY float64
+	locked           bool
 }{}
 
 func resetMouse() {
 	mouse.Lock()
 	mouse.dx, mouse.dy, mouse.locked = 0, 0, false
+	mouse.x, mouse.y, mouse.scrollX, mouse.scrollY = 0, 0, 0, 0
 	mouse.Unlock()
 }
 
 //export guiMouse
-func guiMouse(dx, dy C.double, locked C.bool) {
+func guiMouse(kind C.int32_t, x, y C.double) {
 	mouse.Lock()
-	mouse.dx += float64(dx)
-	mouse.dy += float64(dy)
-	mouse.locked = bool(locked)
-	mouse.Unlock()
+	defer mouse.Unlock()
+	switch kind {
+	case C.GUI_MOUSE_MOVE:
+		mouse.dx += float64(x)
+		mouse.dy += float64(y)
+	case C.GUI_MOUSE_POSITION:
+		mouse.x, mouse.y = float64(x), float64(y)
+	case C.GUI_MOUSE_SCROLL:
+		mouse.scrollX += float64(x)
+		mouse.scrollY += float64(y)
+	case C.GUI_MOUSE_LOCK:
+		mouse.locked = x != 0
+	}
 }
 
 //export guiWebEvent
@@ -347,5 +391,23 @@ func (Mouse) Move() (dx, dy float64) {
 	defer mouse.Unlock()
 	dx, dy = mouse.dx, mouse.dy
 	mouse.dx, mouse.dy = 0, 0
+	return dx, dy
+}
+
+// Position returns where the cursor is, from the window's top-left corner, in the units of Styles.
+// It keeps the last value while the cursor is outside the window, over a WebView or locked.
+func (Mouse) Position() (x, y float64) {
+	mouse.Lock()
+	defer mouse.Unlock()
+	return mouse.x, mouse.y
+}
+
+// Scroll returns how many notches the wheel turned since the last Scroll call.
+// Right and down are positive; touchpads may report fractions.
+func (Mouse) Scroll() (dx, dy float64) {
+	mouse.Lock()
+	defer mouse.Unlock()
+	dx, dy = mouse.scrollX, mouse.scrollY
+	mouse.scrollX, mouse.scrollY = 0, 0
 	return dx, dy
 }

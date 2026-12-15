@@ -24,6 +24,7 @@ bool ui_input_focused(Ui *ui);
 void ui_timer(Ui *ui, UINT_PTR id);
 void ui_window_focus(Ui *ui, bool focused);
 bool ui_set_cursor(Ui *ui);
+bool ui_drag_at(Ui *ui, int x, int y);
 void ui_set_text(Ui *ui, uintptr_t id, const wchar_t *text, size_t len);
 void ui_instance(Ui *ui, uint64_t id, int32_t op, const float *position, int32_t animation);
 bool ui_view_apply(Ui *ui, uint64_t view_id, const Scene *additions);

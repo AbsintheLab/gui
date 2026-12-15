@@ -128,6 +128,8 @@ struct Ui {
     ptrdiff_t              hot;
     bool                   track;
     bool                   tracking;
+    bool                   app_drag;
+    bool                   transparent;
     Cursor                 app_cursor;
     Cursor                 cursor_kind;
     HCURSOR                cursor;
@@ -928,7 +930,8 @@ static bool create_target(Ui *ui) {
 
     D2D1_RENDER_TARGET_PROPERTIES props = {
         .type = D2D1_RENDER_TARGET_TYPE_DEFAULT,
-        .pixelFormat = { DXGI_FORMAT_UNKNOWN, D2D1_ALPHA_MODE_UNKNOWN },
+        .pixelFormat = { DXGI_FORMAT_UNKNOWN,
+                         ui->transparent ? D2D1_ALPHA_MODE_PREMULTIPLIED : D2D1_ALPHA_MODE_UNKNOWN },
         .dpiX = ui->dpi,
         .dpiY = ui->dpi,
         .usage = D2D1_RENDER_TARGET_USAGE_NONE,
@@ -942,6 +945,11 @@ static bool create_target(Ui *ui) {
     if (FAILED(ID2D1Factory_CreateHwndRenderTarget(ui->d2d, &props, &hwnd_props, &ui->target))) {
         ui->target = NULL;
         return false;
+    }
+
+    if (ui->transparent) {
+        // ClearType needs an opaque surface.
+        ID2D1HwndRenderTarget_SetTextAntialiasMode(ui->target, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
     }
 
     D2D1_COLOR_F black = { 0, 0, 0, 1 };
@@ -1121,6 +1129,20 @@ static ptrdiff_t hit_test(Ui *ui, int px, int py) {
         }
     }
     return -1;
+}
+
+// Whether a press here moves the window: the nearest element that answers to the mouse wins.
+static bool drag_hit(const Ui *ui, ptrdiff_t hit) {
+    for (ptrdiff_t i = hit; i >= 0; i = ui->nodes[i].parent) {
+        const Node *n = &ui->nodes[i];
+        if (n->on_click || n->kind == ELEMENT_INPUT || n->kind == ELEMENT_BUTTON) {
+            return false;
+        }
+        if (n->style.drag) {
+            return true;
+        }
+    }
+    return ui->app_drag;
 }
 
 static Cursor cursor_at(const Ui *ui, ptrdiff_t idx) {
@@ -1389,6 +1411,8 @@ Ui *ui_create(HWND hwnd, const App *app, AsyncHandler handler, ChangeHandler cha
     }
 
     ui->app_cursor = app->style.cursor;
+    ui->app_drag = app->style.drag != 0;
+    ui->transparent = app->transparent;
     ui->clock.hwnd = hwnd;
     ui->clock.fps = app->fps > 0 ? app->fps : 0;
     if (!build_nodes(ui, app->children, app->children_len)) {
@@ -1466,7 +1490,7 @@ void ui_paint(Ui *ui) {
     }
 
     ID2D1HwndRenderTarget_BeginDraw(ui->target);
-    D2D1_COLOR_F clear = window_background(ui->background);
+    D2D1_COLOR_F clear = ui->transparent ? rgba(ui->background) : window_background(ui->background);
     ID2D1HwndRenderTarget_Clear(ui->target, &clear);
     for (size_t i = 0; i < ui->nodes_len; i++) {
         draw_node(ui, &ui->nodes[ui->order[i]]);
@@ -1493,6 +1517,10 @@ void ui_set_dpi(Ui *ui, UINT dpi) {
     if (ui->target) {
         ID2D1HwndRenderTarget_SetDpi(ui->target, ui->dpi, ui->dpi);
     }
+}
+
+bool ui_drag_at(Ui *ui, int x, int y) {
+    return drag_hit(ui, hit_test(ui, x, y));
 }
 
 void ui_mouse_down(Ui *ui, int x, int y) {
