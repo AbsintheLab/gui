@@ -466,3 +466,24 @@ Próximos passos:
 6. Sound.Close nil-safe, SetVolume validado, mensagem de Ogg.
 7. go-only: ring C→Go ligado ao evq, C bloqueante sem cgo, Windows em Go puro.
 8. README: Pages, Navigate, Use, Async, Do, SetFPS, Hover, Drag engole Click, UTF-8, audio sem placa.
+
+## 2026-12-16 23:22 UTC (execução 22)
+
+Mudou:
+- Sound nil-safe: métodos e Playing() com receptor nil não dão mais panic (internal/sound, teste TestNilSound). SetVolume já validava NaN e faixa. Sem medida de desempenho nesta execução; go-only sem avanço.
+
+Verificação: go vet, build, test no Linux e cross-compile Windows (mingw) passando. Windows não executado.
+
+Relatório do Testador (xvfb, 5 projetos): build frio 67-70 s, cache 0,9 s; binário 4,5 MB só áudio, 4,8 MB GUI, 5,1 MB com WebView; RSS ocioso 20 MB só áudio, 78-79 MB com janela; CPU ociosa 0-2 ticks em 3 s. Áudio com WAV de 8/16/24 bits e 96 kHz, 64 sons, Close duplo: ok (sem placa, só estado). Scroll chega. Abertos: Input.OnChange+Navigate perde foco (só "abc" de "abcde"); README diz que audio.Load falha sem placa mas devolve nil, WAV truncado carrega; borda/raio do App ignorados; Div sem clip/scroll; Text sem quebra; Async com Sleep congela a UI; Button sem estilo com alvo de ~8 px. Não verificado: gamepad, WebView renderizando, som real, alfa real.
+
+Relatório do Analista (novo): áudio sem Seek/Position/Duration/OnEnd; Eval sem retorno e sem OnLoad/OnTitle; gamepad sem rumble/conexão; Vulkan sem pick e sem remover objeto; sem tema; sem Value[T] reativo; retornos inconsistentes (Close/Minimize/Maximize não encadeiam); faltam getters de janela; children.Navigate duplicado; Gamepad.Key colide com pad*. Custos: setters de áudio/web fazem 1 cgo por chamada; View.Send usa json.Marshal; View.replay reenvia scripts a cada remount; Key/Pressed/Click/Hold pegam lock global; closure por Text. Corrigido: só Sound nil-safe.
+
+Próximos passos:
+1. Input.OnChange+Navigate sem perder o foco; Append/Clear/Remove.
+2. Value[T] ou SetText atômico + dirty; Bind sem alocação para Stringer.
+3. Clip + scroll em Div; borda/raio no App; padding mínimo em Button.
+4. Getters de janela, OnResize; Seek/Position/OnEnd; Eval com retorno.
+5. Lote de comandos de áudio/web; Send sem json; lookup sem mutex.
+6. Pango preguiçoso; queue_draw_area no caret_blink/vulkan_tick.
+7. go-only: ring C→Go ligado ao evq, C bloqueante sem cgo, Windows em Go puro.
+8. README: Pages, Navigate, Use, Async/Do (nunca Sleep em Async), SetFPS, Hover, audio sem placa.

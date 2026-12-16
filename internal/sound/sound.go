@@ -83,7 +83,7 @@ func load(path string, stream bool) (*Sound, error) {
 }
 
 func (s *Sound) command(op int32, value float32) *Sound {
-	if OnCommand != nil {
+	if s != nil && OnCommand != nil {
 		OnCommand(s.id, op, value)
 	}
 	return s
@@ -123,7 +123,7 @@ func (s *Sound) SetVolume(percent float32) *Sound {
 
 // Playing reports whether the sound is playing right now.
 func (s *Sound) Playing() bool {
-	return OnPlaying != nil && OnPlaying(s.id)
+	return s != nil && OnPlaying != nil && OnPlaying(s.id)
 }
 
 // Close stops the sound and frees it.
