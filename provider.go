@@ -30,13 +30,16 @@ import (
 	"github.com/AbsintheLab/gui/webview"
 )
 
-var startActive atomic.Bool
+var startActive, closeEarly atomic.Bool
 
 func (a *App) Start() {
 	if !startActive.CompareAndSwap(false, true) {
 		panic("gui: Start já está em execução")
 	}
-	defer startActive.Store(false)
+	defer func() { closeEarly.Store(false); startActive.Store(false) }()
+	if closeEarly.Swap(false) {
+		return
+	}
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 

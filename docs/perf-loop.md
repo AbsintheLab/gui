@@ -424,3 +424,22 @@ Próximos passos:
 5. OnFrame pelo frame clock do GTK; sanitizar UTF-8/NUL em Text.
 6. go-only: ring C→Go ligado ao evq, C bloqueante sem cgo, Windows em Go puro.
 7. README: Start único, Close, cores, Cursor/Display, Pages, Use, Async, Do, SetFPS, Hover, audio sem placa, Ogg.
+
+## 2026-12-16 21:22 UTC (execução 20)
+
+Mudou:
+- Close antes de Start vira flag (closeEarly): Start retorna logo em vez de bloquear para sempre; a flag é limpa ao fim de cada Start. Teste TestCloseBeforeStartReturns. Sem medida de desempenho nesta execução; go-only sem avanço.
+
+Verificação: go vet, build, test no Linux e cross-compile Windows (mingw) passando. Windows não executado.
+
+Relatório do Testador (5 projetos, xvfb): build frio 49,8 s, cache 0,6 s; binário 4,79 MB (5,5 MB com Vulkan); RSS ocioso 79-81 MB; 10 mil Texts numa Page = 106 MB (~2,8 KB/linha); 20 Navigate de 10 mil linhas = ~90 ms cada com a UI parada, RSS 155 MB. SIGSEGV de Starts repetidos não reproduzido (120 Starts). Bugs: Close antes de Start (corrigido); Input/Text não sanitizam UTF-8 nem NUL (Pango warning). Atritos: Min/Max de janela sem doc; sem Size/OnResize/SetPosition; Model.Place(x,y,z) sem exemplo no README; Start repetível e Async.At/Do sem doc. Não coberto: áudio, alfa da transparência, Vulkan com GPU, Drag.
+
+Relatório do Analista: Key(name) faz ToLower+varredura linear por chamada; callbacks é mutex+map (ids como índice de slice dariam lock-free com o evq); guiInvoke cria chan por chamada; guiInputChanged copia string e trava duas vezes; Key("A") vs "a" depende do nome cru do C; pad* colide com teclas de usuário no mapa keys; faltam getters simétricos de janela, foco/Tab, eventos de teclado com modificadores, Start() error/context, Image/Checkbox/Select/Slider, lista virtualizada. Corrigido: só o Close. O resto ficou.
+
+Próximos passos:
+1. Sanitizar UTF-8/NUL em Text e Input; documentar Min/Max, Start repetível, Place(x,y,z), Async.At/Do.
+2. Navigate de lista grande: arena por nó (~2,8 KB) e menos pausa; Append/Clear/Remove ou lista virtualizada.
+3. callbacks com id como índice de slice sem mutex; guiInvoke sem chan por chamada.
+4. SetText thread-safe + dirty por Bind; scroll/overflow e flex; Size/OnResize/SetPosition.
+5. OnFrame pelo frame clock do GTK; Vulkan sob demanda; cache de PangoLayout; lote para web/instance/camera.
+6. go-only: ring C→Go ligado ao evq, C bloqueante sem cgo, Windows em Go puro.

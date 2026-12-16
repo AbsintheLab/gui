@@ -258,6 +258,10 @@ func (a *App) SetTransparent(on bool) *App {
 
 // Close closes the window, which makes Start return.
 func (a *App) Close() {
+	if !startActive.Load() {
+		closeEarly.Store(true)
+		return
+	}
 	C.engine_window_command(C.GUI_WINDOW_CLOSE)
 }
 
