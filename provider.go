@@ -264,7 +264,7 @@ func (m *mounter) strings(list []string) (**C.char, C.size_t) {
 }
 
 func (m *mounter) cstring(s string) *C.char {
-	p := C.CString(s)
+	p := C.CString(clean(s))
 	m.release = append(m.release, func() { C.free(unsafe.Pointer(p)) })
 	return p
 }

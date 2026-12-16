@@ -443,3 +443,26 @@ Próximos passos:
 4. SetText thread-safe + dirty por Bind; scroll/overflow e flex; Size/OnResize/SetPosition.
 5. OnFrame pelo frame clock do GTK; Vulkan sob demanda; cache de PangoLayout; lote para web/instance/camera.
 6. go-only: ring C→Go ligado ao evq, C bloqueante sem cgo, Windows em Go puro.
+
+## 2026-12-16 22:22 UTC (execução 21)
+
+Mudou:
+- ui_paint pula nós fora do clip (cairo_clip_extents; Vulkan sempre desenha) e hit_test pula rounded_rect+cairo_in_fill quando os raios são zero (linux/ui.c). Sem benchmark (exige GTK com janela); ganho esperado em listas grandes, não medido.
+- Text/Button/Input sanitizam UTF-8 inválido (U+FFFD) e NUL (callback.go clean, usado em appendRecord e cstring): 0 alocações no caminho válido. Teste TestClean. Resolve o warning do Pango.
+- go-only sem avanço nesta execução.
+
+Verificação: go vet, build, test no Linux e cross-compile Windows (mingw) passando. Windows não executado.
+
+Relatório do Testador (xvfb, 4 projetos): build frio 49,7 s, cache 0,57 s; binário 4,8 MB (4,5 MB só audio); RSS ocioso 79 MB (19,8 MB só audio); CPU ociosa 0-1%; 300 ciclos de audio sem vazamento. Abertos: Input.OnChange com Navigate perde o foco (só a 1ª tecla entra); Sound.Close em nil dá panic; audio.SetVolume(NaN/-1) sem validação; Ogg "Invalid file" sem citar formatos; Drag no App engole Click de mouseleft; estilos NaN/negativos passam; Button sem estilo minúsculo; sem Size/OnResize/SetPosition. Não coberto: alfa real, Vulkan com GPU, WebView, gamepad, scroll.
+
+Relatório do Analista: Bind lê *p sem sincronização (data race se escrito noutra goroutine); refresh chama fmt.Sprint em Stringer/error a cada lote mesmo sem mudança; PangoLayout por Text no mount (eager) explica ~2,8 KB/linha e ~90 ms por Navigate de 10 mil linhas; caret_blink e vulkan_tick fazem queue_draw da janela inteira; guiWebEvent/guiInputChanged sem coalescer; post acorda sempre; lookup com mutex+map; setters de Camera/Instance 1 cgo+calloc+idle cada. Faltam virtualização de lista, flex, scroll/clip, widgets, IME, DnD, multijanela. Corrigido: culling, hit_test, sanitização. Resto aberto.
+
+Próximos passos:
+1. Input.OnChange+Navigate sem perder o foco; Append/Clear/Remove e Focus().
+2. Bind sem alocação para Stringer/error e documentar thread-safety; SetText atômico + dirty.
+3. Shaping preguiçoso do Pango; caret_blink/vulkan_tick com queue_draw_area.
+4. Clip + scroll em Div; Display block; borda/raio no App; padding mínimo em Button.
+5. Coalescer web/input; post só acorda se fila vazia; callbacks por índice de slice.
+6. Sound.Close nil-safe, SetVolume validado, mensagem de Ogg.
+7. go-only: ring C→Go ligado ao evq, C bloqueante sem cgo, Windows em Go puro.
+8. README: Pages, Navigate, Use, Async, Do, SetFPS, Hover, Drag engole Click, UTF-8, audio sem placa.

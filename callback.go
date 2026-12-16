@@ -116,7 +116,15 @@ func safe(fn func()) {
 
 const inputFlag = 1 << 63
 
+func clean(s string) string {
+	if utf8.ValidString(s) && strings.IndexByte(s, 0) < 0 {
+		return s
+	}
+	return strings.ReplaceAll(strings.ToValidUTF8(s, "\uFFFD"), "\x00", "")
+}
+
 func appendRecord(b []byte, id uint64, s string) []byte {
+	s = clean(s)
 	b = binary.NativeEndian.AppendUint64(b, id)
 	b = binary.NativeEndian.AppendUint64(b, uint64(len(s)))
 	return append(b, s...)
@@ -126,9 +134,7 @@ func (l *loop) refresh() {
 	b := l.batch[:0]
 	for _, t := range l.texts {
 		if s, changed := t.current(); changed {
-			b = binary.NativeEndian.AppendUint64(b, uint64(t.id))
-			b = binary.NativeEndian.AppendUint64(b, uint64(len(s)))
-			b = append(b, s...)
+			b = appendRecord(b, uint64(t.id), s)
 		}
 	}
 	for _, t := range l.buttons {
