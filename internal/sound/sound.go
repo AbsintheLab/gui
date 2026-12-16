@@ -41,8 +41,15 @@ func SetVolume(percent float32) error {
 	}
 	startMu.Lock()
 	defer startMu.Unlock()
-	OnCommand(0, OpVolume, max(percent, 0)/100)
+	OnCommand(0, OpVolume, clampVolume(percent))
 	return nil
+}
+
+func clampVolume(percent float32) float32 {
+	if percent != percent {
+		return 0
+	}
+	return min(max(percent, 0), 1000) / 100
 }
 
 // Sound is a loaded file. Keep it and Close it when done.
@@ -111,7 +118,7 @@ func (s *Sound) SetLoop(loop bool) *Sound {
 
 // SetVolume sets this sound's volume in percent: 100 is normal, 0 is silent.
 func (s *Sound) SetVolume(percent float32) *Sound {
-	return s.command(OpVolume, max(percent, 0)/100)
+	return s.command(OpVolume, clampVolume(percent))
 }
 
 // Playing reports whether the sound is playing right now.

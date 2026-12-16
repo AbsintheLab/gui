@@ -96,3 +96,25 @@ Próximos passos:
 5. Scroll/overflow e flex; Bind com formato; Size/OnResize.
 6. go-only: trampolim real em .syso, fila plana de eventos (o buffer de engine_set_texts já é um passo nessa direção).
 7. README: Async (roda no loop da UI), Do, Pages, Hover, SetFPS, Gamepad.
+
+## 2026-12-16 06:50 UTC (execução 5)
+
+Mudou:
+- Gamepad Linux: gamepad_send ignora estados idênticos ao último enviado (engine/linux/gamepad.c), então SYN_REPORT sem mudança não atravessa mais para Go; desconexão zera o último estado. Não medido em ns (depende de dispositivo real).
+- audio.SetVolume e Sound.SetVolume: NaN vira 0 e o teto é 1000%.
+
+Verificação: go vet, build, test no Linux e cross-compile Windows (mingw) passando. Windows não executado.
+
+Relatório do Testador (xvfb + xdotool, cliques reais): build frio 67 s, com cache ~1 s; binário 4,7-4,8 MB; RSS ocioso 78,7 MB (82 MB com áudio); CPU ociosa 0-0,2%; 20 mil Texts = 125 MB (~2,3 KB/item) e 4% de CPU só com OnFrame. Hover, OnClick e Input.OnChange funcionam. Bugs confirmados: Input.SetValue e Button.SetText após o Start não atualizam a tela (Value() muda, tela não); Display "none" dá panic no Start; sem scroll/overflow (20 mil Texts vazam do Div); Bind float64 sem formato; sem API para saber se Vulkan está disponível; ruído de ALSA/JACK no stderr sem placa de som. README ainda sem Hover, Pages, Async, Do, Use, SetFPS, Display, Drag.
+
+Relatório do Analista (novo): faltam Checkbox/Slider/Image/Textarea, fontes no Style, clipboard público, diálogos, DnD, multijanela, tray, acessibilidade, atalhos, animações, eventos por elemento (OnHover/OnFocus), eventos de janela, Restore/Maximized. Inconsistências: panic vs erro, Padding/Margin com ordem de campos diferente e Down em vez de Bottom, AsyncFunc.Wait com nome ruim, panic morto em provider.go:183. Custos: engine_set_root bloqueia o loop Go; engine_instance/camera/web/audio fazem malloc+lock+g_idle_add por chamada (falta lote); mount com C.CString por campo; View.Send faz json.Marshal; um lock global no motor. Corrigido: só gamepad e volume acima.
+
+Próximos passos:
+1. Setters vivos (Input.SetValue, Button.SetText) via engine_set_texts; Display "none".
+2. Dirty flag por Bind (Value[T]) para o refresh não varrer tudo a 60 Hz.
+3. Lote para engine_instance/camera/web/audio; engine_set_root sem bloquear o loop.
+4. Teclas por enum numérico; Key sem mutex global/alocação.
+5. Scroll/overflow e flex; Bind com formato; Size/OnResize/SetPosition.
+6. OnFrame via frame clock do GTK; Vulkan sob demanda; cache de PangoLayout.
+7. go-only: trampolim real em .syso, fila plana de eventos.
+8. README: Pages, Async, Do, Hover, SetFPS, Gamepad, Display.

@@ -96,6 +96,13 @@ static void gamepad_abs(Pad *p, int code, int value) {
     }
 }
 
+static GamepadState gamepad_last[GUI_GAMEPADS];
+
+static bool gamepad_same(const GamepadState *a, const GamepadState *b) {
+    return a->connected == b->connected && a->buttons == b->buttons && a->lx == b->lx &&
+           a->ly == b->ly && a->rx == b->rx && a->ry == b->ry && a->lt == b->lt && a->rt == b->rt;
+}
+
 static void gamepad_send(int i) {
     Pad *p = &gamepads[i];
     GamepadState s = p->state;
@@ -113,6 +120,10 @@ static void gamepad_send(int i) {
     } else if (s.buttons & GUI_PAD_RT) {
         s.rt = 1;
     }
+    if (gamepad_same(&s, &gamepad_last[i])) {
+        return;
+    }
+    gamepad_last[i] = s;
     engine_gamepad(i, &s);
 }
 
@@ -282,6 +293,7 @@ static void *gamepad_main(void *arg) {
                 gamepad_close(i);
                 GamepadState gone;
                 memset(&gone, 0, sizeof(gone));
+                memset(&gamepad_last[i], 0, sizeof gamepad_last[i]);
                 engine_gamepad(i, &gone);
                 scan = true; // another controller may be waiting for a slot
             }
