@@ -315,3 +315,23 @@ Próximos passos:
 5. recover de panic em callbacks; OnClick acumulativo ou doc.
 6. go-only: C bloqueante sem cgo, Windows em Go puro, fila plana.
 7. README: Display, Hover, SetFPS, Pages, Start único, audio sem placa.
+
+## 2026-12-16 16:22 UTC (execução 15)
+
+Mudou:
+- Nenhuma mudança de código nesta execução (só verificação e relatórios). go vet, build, test no Linux e cross-compile Windows (mingw) passando. Windows não executado. Sem medidas novas; go-only sem avanço.
+
+Relatório do Testador (6 projetos, xvfb + XTest): build frio 51 s, cache 0,6 s; binário 4,6 MB (4,9 MB com audio+WebView); RSS ocioso 78-79 MB (83,7 MB com audio); CPU ociosa 0-1%. Bugs novos: panic em OnClick/OnFrame/Async derruba o processo (goroutine interna, sem recover possível); sem foco por Tab, Input consome Tab/Enter, sem OnSubmit; Sound.Play/Close após Close passam em silêncio; Display block não empilha filhos. Atritos: Mouse usa float64 e Styles float32; sem SetPosition/Size; Async que dorme congela a UI. Não verificado: Vulkan renderizado, WebView, transparência, som real.
+
+Relatório do Analista: on_scroll (linux_daemon.c) não filtra nem usa smooth scroll; guiInvoke/awaitFunc aloca chan+closure por tick e prende thread do pool; refresh compara Buttons/Inputs a cada lote (dirty só em Texts); Key(name) com ToLower + slices.Contains por chamada; Key.Hold com map; engine_set_texts com malloc+memcpy; callbacks global com mutex+map. Faltam clip/scroll em Div, State[T], foco, clipboard, diálogos, multijanela. Inconsistências: Key panic vs LoadModel erro; Maximize toggle vs Fullscreen on/off.
+
+Corrigido: nada (nenhum item atacado nesta execução).
+
+Próximos passos:
+1. recover de panic em callbacks com log.
+2. Dirty por Bind estendido a Button/Input; State[T] com Set thread-safe; Key resolvida para índice sem lock.
+3. Clip + scroll vertical em Div (usa Mouse().Scroll()); Display block padrão.
+4. Foco por Tab, OnSubmit; erros em vez de panic (cor, Key, Gamepad, Start); Size/OnResize/vulkan.Available.
+5. Arena no mount, callbacks indexados, awaitFunc sem chan, fila plana de eventos.
+6. go-only: C bloqueante sem cgo, Windows em Go puro.
+7. README: Pages, Use, Async, Do, SetFPS, Hover, Display, audio sem placa, Input consome Tab/Enter.
