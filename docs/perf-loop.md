@@ -335,3 +335,24 @@ Próximos passos:
 5. Arena no mount, callbacks indexados, awaitFunc sem chan, fila plana de eventos.
 6. go-only: C bloqueante sem cgo, Windows em Go puro.
 7. README: Pages, Use, Async, Do, SetFPS, Hover, Display, audio sem placa, Input consome Tab/Enter.
+
+## 2026-12-16 17:22 UTC (execução 16)
+
+Mudou:
+- Panic em OnClick/OnFrame/Async/Do não derruba mais o processo: o laço de eventos roda cada callback com recover e loga a pilha no stderr (callback.go, safe). Teste TestLoopSurvivesPanic. Custo: um defer por callback, sem alocação extra no caminho normal. Sem medida de desempenho; go-only sem avanço.
+
+Verificação: go vet, build, test no Linux e cross-compile Windows (mingw) passando. Windows não executado.
+
+Relatório do Testador (5 projetos, xvfb): build frio 53 s, cache 0,55 s; binário 4,8 MB (5,5 MB com Vulkan); RSS ocioso 79-80 MB; lista de 3000 Div+Text 90,6 MB (~3,5 KB/linha); CPU ociosa ~0-1%. Bugs: Div com Height fixo não recorta (confirmado com 3000 linhas); estilo do App ignora BorderSize/Color/Radius (sem janela frameless arredondada); Text com Width fixo corta no meio da palavra; Vulkans.Apply com *Instance nil dá SIGSEGV em scene.Restore; cor nomeada ainda panic no Start; audio.Load sem placa devolve sucesso (README errado, ~30 linhas ALSA); SetFPS(0/negativo) volta a 60 em silêncio; SetFPS(1000) ~920 fps. Suspeita não reproduzida: Bind(&int) sem valor visível numa captura.
+
+Relatório do Analista: refresh O(N) por lote é o maior custo medido (5000 Texts com OnFrame = 31% CPU); cgo por item em instance/camera/web/audio; mount com ~3N allocs; ui_paint sem culling, hit_test com cairo, queue_draw global; nomes Down vs Bottom, dois Place, três SetSize; Light não é viva. Faltam scroll/clip, flex, fonte/wrap, widgets, foco, clipboard, diálogos, multijanela, State[T], headless.
+Corrigido: só o recover de panic. Resto aberto.
+
+Próximos passos:
+1. Dirty por Bind/SetText (State[T]) para o refresh pular o que não mudou; SetText seguro fora do loop.
+2. Clip + scroll vertical em Div, Display padrão block.
+3. Aceitar *Instance nil em Apply; borda/raio no estilo do App; erros em vez de panic (cor, Key, Gamepad, Start).
+4. Lote para instance/camera/web/audio; arena no mount; ids com geração; Windows com lote real.
+5. Culling no paint; hit_test sem cairo; OnFrame pelo frame clock do GTK.
+6. go-only: C bloqueante sem cgo, Windows em Go puro, fila plana de eventos.
+7. README: Pages, Use, Async, Do, SetFPS, Hover, Display, audio sem placa.

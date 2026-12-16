@@ -8,6 +8,8 @@ import "C"
 import (
 	"encoding/binary"
 	"fmt"
+	"os"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"sync"
@@ -94,13 +96,22 @@ func (l *loop) run() {
 		batch, l.queue = l.queue, batch[:0]
 		l.mu.Unlock()
 		for i, fn := range batch {
-			fn()
+			safe(fn)
 			batch[i] = nil
 		}
 		if len(batch) > 0 {
 			l.refresh()
 		}
 	}
+}
+
+func safe(fn func()) {
+	defer func() {
+		if r := recover(); r != nil {
+			fmt.Fprintf(os.Stderr, "gui: panic in callback: %v\n%s", r, debug.Stack())
+		}
+	}()
+	fn()
 }
 
 const inputFlag = 1 << 63

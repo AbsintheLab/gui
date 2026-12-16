@@ -4,6 +4,7 @@ import (
 	"math"
 	"strconv"
 	"testing"
+	"time"
 )
 
 func TestRefreshAfterBatch(t *testing.T) {
@@ -122,5 +123,19 @@ func BenchmarkNamedBindUnchanged(b *testing.B) {
 	b.ReportAllocs()
 	for b.Loop() {
 		txt.current()
+	}
+}
+
+func TestLoopSurvivesPanic(t *testing.T) {
+	l := newLoop()
+	go l.run()
+	defer func() { close(l.stop); <-l.done }()
+	ran := make(chan struct{})
+	l.post(func() { panic("boom") })
+	l.post(func() { close(ran) })
+	select {
+	case <-ran:
+	case <-time.After(2 * time.Second):
+		t.Fatal("loop died after panic")
 	}
 }
