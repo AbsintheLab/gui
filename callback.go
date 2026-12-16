@@ -272,7 +272,8 @@ func setKeyLocked(name string, down bool) {
 // Key is a keyboard key, polled from OnFrame, Async or any callback.
 // Names: the character the key types without modifiers ("w", "1", ",", "-"), or "space", "shift",
 // "ctrl", "alt", "enter", "escape", "tab", "backspace", "delete", "insert", "home", "end",
-// "pageup", "pagedown", "up", "down", "left", "right", "f1" to "f12".
+// "pageup", "pagedown", "up", "down", "left", "right", "capslock", "numlock", "scrolllock",
+// "super", "menu", "print", "pause", "f1" to "f12".
 // Typing into a focused Input does not count, and every key is released when the window loses focus.
 type Key struct {
 	name string
@@ -291,6 +292,7 @@ var namedKeys = []string{
 	"space", "shift", "ctrl", "alt", "enter", "escape", "tab", "backspace",
 	"delete", "insert", "home", "end", "pageup", "pagedown", "up", "down", "left", "right",
 	"f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8", "f9", "f10", "f11", "f12",
+	"capslock", "numlock", "scrolllock", "super", "menu", "print", "pause",
 	"mouseleft", "mouseright", "mousemiddle",
 }
 

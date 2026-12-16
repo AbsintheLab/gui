@@ -18,3 +18,13 @@ func TestKeyNames(t *testing.T) {
 		}()
 	}
 }
+
+func TestBindNilPointerPanics(t *testing.T) {
+	defer func() {
+		if recover() == nil {
+			t.Fatal("expected panic")
+		}
+	}()
+	var p *int
+	(&Texts{}).Bind(p)
+}

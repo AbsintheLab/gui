@@ -311,6 +311,13 @@ static const char *key_name(WPARAM vk, char buf[8]) {
     case VK_END:     return "end";
     case VK_PRIOR:   return "pageup";
     case VK_NEXT:    return "pagedown";
+    case VK_CAPITAL: return "capslock";
+    case VK_NUMLOCK: return "numlock";
+    case VK_SCROLL:  return "scrolllock";
+    case VK_LWIN: case VK_RWIN: return "super";
+    case VK_APPS:    return "menu";
+    case VK_SNAPSHOT: return "print";
+    case VK_PAUSE:   return "pause";
     }
     if ((vk >= 'A' && vk <= 'Z') || (vk >= '0' && vk <= '9')) {
         buf[0] = (char)(vk >= 'A' ? vk - 'A' + 'a' : vk);

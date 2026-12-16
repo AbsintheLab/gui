@@ -459,6 +459,13 @@ static const char *key_name(GtkWidget *w, GdkEventKey *e, char buf[8]) {
     case GDK_KEY_End: case GDK_KEY_KP_End:             return "end";
     case GDK_KEY_Page_Up: case GDK_KEY_KP_Page_Up:     return "pageup";
     case GDK_KEY_Page_Down: case GDK_KEY_KP_Page_Down: return "pagedown";
+    case GDK_KEY_Caps_Lock:                         return "capslock";
+    case GDK_KEY_Num_Lock:                          return "numlock";
+    case GDK_KEY_Scroll_Lock:                       return "scrolllock";
+    case GDK_KEY_Super_L: case GDK_KEY_Super_R:     return "super";
+    case GDK_KEY_Menu:                              return "menu";
+    case GDK_KEY_Print:                             return "print";
+    case GDK_KEY_Pause:                             return "pause";
     case GDK_KEY_dead_acute:                        return "\u00b4";
     case GDK_KEY_dead_grave:                        return "`";
     case GDK_KEY_dead_tilde:                        return "~";

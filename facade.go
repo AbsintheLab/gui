@@ -568,6 +568,9 @@ func (t *Texts) SetText(text string) *Texts {
 }
 
 func (t *Texts) Bind(ptr any) *Texts {
+	if v := reflect.ValueOf(ptr); v.Kind() == reflect.Pointer && v.IsNil() {
+		panic(fmt.Sprintf("gui: Bind recebeu um ponteiro nil (%T)", ptr))
+	}
 	switch p := ptr.(type) {
 	case *string:
 		t.read = watch(p, func(v string) string { return v })

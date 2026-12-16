@@ -400,3 +400,27 @@ Próximos passos:
 5. Cache de C.Style por *Styles; lote de cena; arena no mount.
 6. go-only: ring SPSC C→Go + engine_wait ligando ao evq; C que bloqueia sem cgo; Windows em Go puro.
 7. README: Pages, Use, Async, Do, SetFPS, Hover, Display, cor, OnClick, audio sem placa, Ogg.
+
+## 2026-12-16 20:22 UTC (execução 19)
+
+Mudou:
+- Key aceita capslock, numlock, scrolllock, super, menu, print, pause (Linux e Windows emitem os nomes; antes davam panic). Teste TestValidKeyLockAndSystemNames.
+- Bind com ponteiro nil tipado dá panic claro no Bind (antes SIGSEGV no Start). Teste TestBindNilPointerPanics.
+- Sem medida de desempenho nesta execução; go-only sem avanço.
+
+Verificação: go vet, build, test no Linux e cross-compile Windows (mingw) passando. Windows não executado.
+
+Relatório do Testador (5 projetos, Xvfb + XTest): build frio 55 s, cache 0,7 s; binário 4,9 MB; RSS ocioso 78-82 MB (20 MB só audio); CPU ociosa 0-1%. Bugs: Close antes de Start se perde e Start bloqueia para sempre; SIGSEGV intermitente (~3-4%) em engine_start/gtk_main com Starts repetidos no mesmo processo (suspeita: Start inválido recuperado antes); dois Start simultâneos dão panic (sem doc); estilos inválidos dão panic no Start, valores absurdos (NaN, negativo) passam; UTF-8 inválido gera warning do Pango e NUL corta o texto; Sound.Close em nil; borda/raio do App ignorados; sem Transparent()/vulkan.Available(); Scroll horizontal não chegou (talvez limite do XTest). Audio: ogg rejeitado, sem placa devolve sucesso e ~40 linhas ALSA.
+
+Relatório do Analista: janela sem canal com payload (SetTitle/Size/Position/OnResize/OnClose vivos); sem Append/Clear/Remove; Texts/Buttons não são thread-safe (maior armadilha); web.View.send segura v.mu durante cgo; Instance/Cam: 1 cgo+malloc+idle por setter; Instance.send trava duas vezes; Gamepad ~20 locks por quadro (snapshot); Eval sem retorno; audio sem OnEnd/Seek; nomes Down/Bottom, UpLeft/TopLeft, Place duplo, plurais. engine_audio não faz malloc (corrige relatório antigo).
+
+Corrigido: nomes de tecla e Bind nil. Resto aberto.
+
+Próximos passos:
+1. Close antes de Start; investigar SIGSEGV de Starts repetidos.
+2. SetText thread-safe (atomic + dirty) e dirty por Bind; Append/Clear/Remove.
+3. Clip + scroll em Div; Display block; borda/raio no App.
+4. web.View.send sem lock durante cgo; lote de cena; snapshot de Gamepad.
+5. OnFrame pelo frame clock do GTK; sanitizar UTF-8/NUL em Text.
+6. go-only: ring C→Go ligado ao evq, C bloqueante sem cgo, Windows em Go puro.
+7. README: Start único, Close, cores, Cursor/Display, Pages, Use, Async, Do, SetFPS, Hover, audio sem placa, Ogg.
