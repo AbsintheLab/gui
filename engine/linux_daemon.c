@@ -46,6 +46,7 @@ static Ui             *engine_ui;
 // Pointer lock state; main thread only.
 static GtkWidget *engine_area;
 static bool       mouse_locked;
+static bool       mouse_wanted;
 static bool       mouse_have_last;
 static double     mouse_last_x;
 static double     mouse_last_y;
@@ -381,7 +382,7 @@ static gboolean on_motion(GtkWidget *w, GdkEventMotion *e, gpointer data) {
         }
         return TRUE;
     }
-    engine_mouse_motion(mouse_have_last ? e->x - mouse_last_x : 0, mouse_have_last ? e->y - mouse_last_y : 0, e->x, e->y);
+    if (mouse_wanted) engine_mouse_motion(mouse_have_last ? e->x - mouse_last_x : 0, mouse_have_last ? e->y - mouse_last_y : 0, e->x, e->y);
     mouse_last_x = e->x;
     mouse_last_y = e->y;
     mouse_have_last = true;
@@ -552,6 +553,7 @@ void engine_start(App *app) {
         gdk_set_allowed_backends("x11,*");
     }
     mouse_locked = false;
+    mouse_wanted = app->pointer_lock;
     mouse_have_last = false;
     if (!gtk_init_check(NULL, NULL)) {
         fprintf(stderr, "gui: gtk_init falhou (sem display? confira DISPLAY ou WAYLAND_DISPLAY)\n");

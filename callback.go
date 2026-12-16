@@ -381,7 +381,8 @@ func guiWebEvent(id C.uint64_t, kind C.int32_t, data *C.char) {
 // Its buttons are keys: app.Key("mouseleft"), "mouseright" and "mousemiddle".
 type Mouse struct{}
 
-// Mouse returns the mouse. Calling it before Start lets the app lock the pointer;
+// Mouse returns the mouse. Call it before Start: only then does the engine report position and
+// movement (an app that never calls it pays nothing per mouse event) and can the app lock the pointer;
 // on a Linux Wayland desktop that makes the window open through XWayland
 // (unless GDK_BACKEND is set), since GTK 3 cannot lock the pointer on Wayland itself.
 func (a *App) Mouse() Mouse {

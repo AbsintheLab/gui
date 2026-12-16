@@ -204,3 +204,24 @@ Próximos passos:
 5. Teste de estresse de engine_set_root vs callbacks (deadlock?); hit-test de Button sem Style.
 6. go-only: trampolim pela pilha do sistema (cgocall), fila plana, Windows em Go puro.
 7. README: Pages, Async, Do (no-op antes do Start), Hover, SetFPS, Display, Gamepad.
+
+## 2026-12-16 11:45 UTC (execução 10)
+
+Mudou:
+- on_motion (Linux) e WM_MOUSEMOVE (Windows) só cruzam para Go quando o app chamou Mouse() antes do Start (mouse_wanted = pointer_lock). Sem Mouse(), zero travessias cgo por movimento. Mouse() documenta que deve ser chamado antes do Start. Não medido em ns (depende de injeção de eventos); Windows não executado.
+
+Verificação: go vet, build, test no Linux e cross-compile Windows (mingw) passando.
+
+Relatório do Testador (xvfb + injetor XTest, 4 projetos): build frio 54 s, com cache 0,6 s; binário 4,8 MB (5,5 MB com audio+Vulkan); RSS ocioso 77-83 MB; CPU ociosa 0,6-1,2% (3,6-4,4% com OnFrame 60 Hz ou 3000 Texts com 50 SetText/100 ms). Funcionam: Input.OnChange, OnClick, Key.Click 4/4, Navigate/Back, Use. Abertos: Input.SetValue após o Start não atualiza a tela; Bind de tipo nomeado (type Celsius float64) mostra 38.100000000000020; Bind(&struct) mostra "{ab 0}" sem aviso; layout inline cola e empurra elementos; sem API para saber se Vulkan está disponível; ~35 linhas ALSA/JACK. Não verificado: gamepad, transparência, resize, WebView.
+
+Relatório do Analista: confirmou setters vivos e Light viva ausentes, Key(name) com ToLower+GoString, SetVolume inconsistente, Place com dois significados, três SetSize, panic vs erro (PlayAnimation, Gamepad), refresh varrendo tudo, ui_paint sem culling, hit_test com cairo, engine_set_root sob lock (deadlock não confirmado). Corrigido: só o mouse em C. O resto ficou.
+
+Próximos passos:
+1. Setters vivos (Input.SetValue, Button.SetText) com ids no lote; dirty por Bind.
+2. Bind com reflect.Kind (tipos nomeados), formato de float; Bind(&struct) com aviso.
+3. Culling no paint; hit_test sem cairo para raio zero; pref_w em cache.
+4. Teclas por enum numérico; Light viva; erro em vez de panic em PlayAnimation/Gamepad.
+5. Fonte, wrap/elipse; scroll/overflow e flex; Display padrão block.
+6. Fila plana de eventos; lote para instance/camera/web/audio; OnFrame pelo frame clock.
+7. go-only: trampolim pela pilha do sistema (cgocall), Windows em Go puro.
+8. README: Pages, Async, Do, Hover, SetFPS, Display, Gamepad, Mouse antes do Start.

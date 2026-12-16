@@ -71,6 +71,7 @@ static HWND volatile engine_window;
 
 // Pointer lock state; UI thread only.
 static bool mouse_locked;
+static bool mouse_wanted;
 static bool mouse_have_last;
 static int  mouse_last_x;
 static int  mouse_last_y;
@@ -567,7 +568,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         int x = (short)LOWORD(lp), y = (short)HIWORD(lp);
         double scale = (double)BASE_DPI / window_dpi(hwnd);
-        engine_mouse_motion(mouse_have_last ? x - mouse_last_x : 0, mouse_have_last ? y - mouse_last_y : 0, x * scale, y * scale);
+        if (mouse_wanted) engine_mouse_motion(mouse_have_last ? x - mouse_last_x : 0, mouse_have_last ? y - mouse_last_y : 0, x * scale, y * scale);
         mouse_last_x = x;
         mouse_last_y = y;
         mouse_have_last = true;
@@ -695,6 +696,7 @@ static void report_error(const char *what) {
 void engine_start(App *app) {
     dpi_init();
     mouse_locked = false;
+    mouse_wanted = app->pointer_lock;
     mouse_have_last = false;
 
     Window win = {
