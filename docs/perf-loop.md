@@ -184,3 +184,23 @@ Próximos passos:
 6. Scroll/overflow e flex; Bind com formato.
 7. go-only: trampolim pela pilha do sistema (cgocall), fila plana de eventos, Windows em Go puro.
 8. README: itens acima.
+
+## 2026-12-16 10:50 UTC (execução 9)
+
+Mudou:
+- Navigate que falha ao montar (Style inválido, Display "none") agora escreve o erro no stderr, em vez de falhar em silêncio. Sem medição (não é caminho quente).
+
+Verificação: go vet, build, test no Linux e cross-compile Windows (mingw) passando. Windows não executado.
+
+Relatório do Testador (xvfb + injetor XTest + captura, 4 projetos): build frio 65 s, com cache ~0,8 s; binário 4,8 MB; RSS ocioso 78-83 MB (86 MB com 3000 Texts); CPU ociosa 0,2-1% (2,2% com 3000 Texts e Async a 5 Hz). Funcionam: reaproveitamento do PangoLayout (texto longo/curto/vazio relayouta certo), Navigate com estilo inválido não derruba, Key.Click contou 6 de 6 toques, RSS estável após Navigate/Back. Abertos: Input.SetValue e Button.SetText vivos; Button sem Style difícil de clicar (hit-test ou alvo de 8 px, sem separar); OnClick repetido sobrescreve em silêncio; Bind float64 sem formato; inline cola os elementos; sem sinal de Vulkan indisponível; ruído de ALSA. Não verificado: transparência, Vulkan renderizado, gamepad, resize/arrasto, WebView.
+
+Relatório do Analista (novo): Text sem quebra de linha/elipse e sem fonte no Style (ui.c:204); sem foco/desabilitado; clipboard só cola (bloqueante); setters de App (SetSize/Min/Max) só valem antes do Start e há três SetSize com semânticas diferentes; SetFullscreen(false) usa RESTORE; Maximize toggle; Texts sem lock vs Inputs com; AsyncFunc com campos e métodos duplicados. Custos: engine_set_texts copia o lote duas vezes; ui_set_text relayouta a árvore inteira quando a largura muda (contador 9→10); engine_set_root bloqueia sob engine_lock (risco de deadlock, não confirmado); loop.post aloca closure por evento; Texts estáticos são comparados em todo refresh (não dá para pular sem perder SetText pós-Start); Bind sem Stringer/tipos nomeados. Corrigido: só o log do Navigate.
+
+Próximos passos:
+1. Fonte no Style + wrap/elipse em Text (ui.c text_layout); relayout parcial quando só muda a largura de um nó.
+2. Setters vivos (Input.SetValue, Button.SetText) e SetText marcando dirty (permite pular Texts estáticos no refresh); dirty por Bind.
+3. Scroll/overflow e flex; Bind com formato/Stringer; Display padrão block.
+4. Fila plana de eventos (sem closure por evento); mouse em C só quando usado; culling no paint.
+5. Teste de estresse de engine_set_root vs callbacks (deadlock?); hit-test de Button sem Style.
+6. go-only: trampolim pela pilha do sistema (cgocall), fila plana, Windows em Go puro.
+7. README: Pages, Async, Do (no-op antes do Start), Hover, SetFPS, Display, Gamepad.

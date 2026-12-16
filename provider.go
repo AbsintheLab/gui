@@ -17,6 +17,7 @@ import "C"
 import (
 	"errors"
 	"fmt"
+	"os"
 	"runtime"
 	"slices"
 	"time"
@@ -187,6 +188,7 @@ func (a *App) show(path string, push bool) {
 	m, err := a.mount()
 	if err != nil {
 		a.page = prev
+		fmt.Fprintf(os.Stderr, "gui: Navigate %q: %v\n", path, err)
 		return
 	}
 	if !C.engine_set_root(m.root, m.rootLen) {
