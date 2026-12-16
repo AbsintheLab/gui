@@ -186,7 +186,8 @@ func (a *App) show(path string, push bool) {
 	a.page = path
 	m, err := a.mount()
 	if err != nil {
-		panic("gui: " + err.Error())
+		a.page = prev
+		return
 	}
 	if !C.engine_set_root(m.root, m.rootLen) {
 		a.page = prev

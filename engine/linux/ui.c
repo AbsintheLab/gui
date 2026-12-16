@@ -217,9 +217,10 @@ static void measure_text(PangoLayout *layout, float *width, float *height, float
 
 static void set_text(Ui *ui, Node *n, const char *text, size_t len) {
     if (n->text) {
-        g_object_unref(n->text);
+        pango_layout_set_text(n->text, text ? text : "", text ? (int)len : 0);
+    } else {
+        n->text = text_layout(ui, text, len);
     }
-    n->text = text_layout(ui, text, len);
     measure_text(n->text, &n->text_width, &n->text_height, &n->text_baseline);
 }
 
@@ -1243,7 +1244,6 @@ void ui_set_text(Ui *ui, uintptr_t id, const char *text, size_t len) {
     } else {
         shape_node(n);
     }
-    gtk_widget_queue_draw(ui->widget);
 }
 
 bool ui_key_press(Ui *ui, GdkEventKey *e) {

@@ -197,6 +197,7 @@ static gboolean on_set_text(gpointer data) {
     TextUpdate *u = data;
     if (engine_ui) {
         ui_set_text(engine_ui, u->id, u->text, u->len);
+        gtk_widget_queue_draw(engine_ui->widget);
     }
     free(u);
     return G_SOURCE_REMOVE;
@@ -217,6 +218,7 @@ static gboolean on_set_texts(gpointer data) {
             ui_set_text(engine_ui, id, b->records + at, (size_t)len);
             at += (size_t)len;
         }
+        gtk_widget_queue_draw(engine_ui->widget);
     }
     free(b);
     return G_SOURCE_REMOVE;

@@ -162,3 +162,25 @@ Próximos passos:
 6. OnFrame via frame clock do GTK; Vulkan sob demanda; cache de PangoLayout.
 7. go-only: trampolim pela pilha do sistema (cgocall), fila plana de eventos, Windows em Go puro.
 8. README: Display, Pages, Async, Do, Hover, SetFPS, Gamepad, Click por quadro, setters só antes do Start.
+
+## 2026-12-16 09:22 UTC (execução 8)
+
+Mudou:
+- set_text (engine/linux/ui.c) reaproveita o PangoLayout do nó em vez de criar e destruir um por texto alterado; o queue_draw saiu de ui_set_text e roda uma vez por lote em on_set_texts (linux_daemon.c). Não medido em ns; Windows não alterado.
+- Navigate com Style inválido ou Display "none" volta para a página anterior em vez de panic (provider.go, show).
+
+Verificação: go vet, build, test no Linux e cross-compile Windows (mingw) passando. Windows não executado.
+
+Relatório do Testador (xvfb + xdotool + captura): build frio 81 s, com cache ~1 s; binário 4,8 MB (5,5 MB com Vulkan+audio); RSS ocioso 78 MB; CPU ociosa ~1%. Funcionam: resize externo refluindo, frameless, aviso de sem compositor, Input com teclado, aviso de Vulkan indisponível. Bugs: Key.Click devolve bool, então vários toques no mesmo quadro viram um (7 de 20 a 1 ms; contradiz o doc); Input focado consome as teclas (sem doc); cor só aceita #hex, "white" dá panic no Start; SetSize negativo gera Gtk-CRITICAL; Navigate com estilo inválido agora falha em silêncio (falta log); audio despeja ~35 linhas ALSA/JACK. Sem Size/OnResize/SetPosition. README ainda sem Pages, Async, Do, Hover, SetFPS, Drag, Display, formato de cor.
+
+Relatório do Analista: on_motion cruza o cgo em todo movimento mesmo sem Mouse() (linux_daemon.c:371); ui_paint sem culling (ui.c:1172); hit_test usa cairo mesmo com raio zero (ui.c:889); content_pref_width O(profundidade²) (ui.c:471); vulkan_tick faz queue_draw todo quadro; guiKey usa GoString+map (usar id numérico); Styles.merge com reflect; mount sem arena; Bind default com reflect+Sprint (falta Stringer e tipos nomeados). Inconsistências: float32/float64, Key.Click/Mouse.Move consomem ao ler. Faltam flex/grid, overflow, fontes, foco por Tab, animações, lista virtualizada, DPI, modo headless. Corrigido: só PangoLayout, queue_draw por lote e o panic do Navigate.
+
+Próximos passos:
+1. Key.Click com contagem (Clicks() int) ou latch; log em Navigate inválido; cor com nomes básicos; validar SetSize.
+2. Mouse em C só quando usado; culling no paint; hit_test sem cairo para raio zero; pref_w em cache.
+3. Setters vivos (Input.SetValue, Button.SetText); Light viva.
+4. Dirty flag por Bind (Value[T]); arena no mount; Styles.merge sem reflect.
+5. Lote para engine_instance/camera/web/audio; teclas por enum; Vulkan sob demanda; OnFrame pelo frame clock.
+6. Scroll/overflow e flex; Bind com formato.
+7. go-only: trampolim pela pilha do sistema (cgocall), fila plana de eventos, Windows em Go puro.
+8. README: itens acima.
