@@ -3,7 +3,7 @@
 ## 2026-12-16 02:23 UTC (execução 1)
 
 Mudou:
-- loop.refresh roda uma vez por lote de callbacks, não após cada função (menos varreduras de Texts por rajada de eventos).
+- loop.refresh roda uma vez por lote de callbacks, não após cada função (menos varreduras de Texts por rajada de eventos). Não entrou no commit 2d9c574: callback.go ficou de fora; aplicado na correção de 02:49 UTC.
 - Benchmark BenchmarkRefreshUnchanged (refresh_test.go): 1000 Texts sem mudança = 3640 ns/op, 0 alocações.
 - Corrigido erro de compilação no cross-compile do Windows (macro ID2D1PathGeometry_FillContainsPoint do mingw) chamando a vtable direto. Não executado no Windows.
 
@@ -23,3 +23,13 @@ Próximos passos:
 5. Reduzir RSS base (~78 MB) e custo por elemento; perfil de heap.
 6. go-only: PoC de trampolim assembly vs cgo (ns/chamada) em internal/.
 7. README: Pages, Async, Styles, thread-safety do Bind; usar Do().
+
+## 2026-12-16 02:49 UTC (correção feita no Windows)
+
+Mudou:
+- loop.refresh agora roda uma vez depois de cada lote de callbacks, e não roda quando o lote vem vazio (callback.go).
+- Teste TestRefreshAfterBatch (refresh_test.go): depois de um lote que muda um valor ligado com Bind, o texto mostra o valor final.
+
+Verificação no Windows: go vet, build, test e o teste novo com -race (20 vezes) passando.
+
+Lição: confira com git show --stat que todo arquivo citado no diário entrou no commit antes do push.

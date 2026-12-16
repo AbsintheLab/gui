@@ -2,6 +2,25 @@ package gui
 
 import "testing"
 
+func TestRefreshAfterBatch(t *testing.T) {
+	l := newLoop()
+	count := 0
+	txt := (&Texts{}).Bind(&count)
+	l.texts = append(l.texts, txt)
+	txt.current()
+	go l.run()
+	done := make(chan struct{})
+	l.post(func() { count++ })
+	l.post(func() { count++ })
+	l.post(func() { close(done) })
+	<-done
+	close(l.stop)
+	<-l.done
+	if txt.shown != "2" {
+		t.Fatalf("shown = %q, want %q", txt.shown, "2")
+	}
+}
+
 func BenchmarkRefreshUnchanged(b *testing.B) {
 	l := newLoop()
 	counts := make([]int, 1000)

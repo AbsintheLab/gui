@@ -91,6 +91,8 @@ func (l *loop) run() {
 		for i, fn := range batch {
 			fn()
 			batch[i] = nil
+		}
+		if len(batch) > 0 {
 			l.refresh()
 		}
 	}
