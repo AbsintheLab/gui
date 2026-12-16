@@ -490,6 +490,7 @@ func (v *Vulkans) OnFrame(fn func(dt float64)) *Vulkans {
 // after Remove comes back. Without a camera or light, defaults are used: the camera
 // frames every instance and one light shines from above.
 func (v *Vulkans) Apply(objects ...vulkan.Object) *Vulkans {
+	objects = scene.Compact(objects)
 	scene.Restore(objects)
 	v.mu.Lock()
 	for _, o := range objects {
@@ -822,6 +823,12 @@ func parseCursor(s string) (C.Cursor, error) {
 	return 0, fmt.Errorf("cursor: %w %q (use auto, default, pointer, text, move, not-allowed, wait, progress, crosshair, help, ew-resize, ns-resize, nwse-resize, nesw-resize or none)", errInvalidCursor, s)
 }
 
+var namedColors = map[string]uint32{
+	"black": 0x000000ff, "white": 0xffffffff, "red": 0xff0000ff, "green": 0x008000ff,
+	"blue": 0x0000ffff, "yellow": 0xffff00ff, "cyan": 0x00ffffff, "magenta": 0xff00ffff,
+	"gray": 0x808080ff, "grey": 0x808080ff, "orange": 0xffa500ff, "purple": 0x800080ff,
+}
+
 func parseColor(field, s string) (uint32, error) {
 	value := strings.TrimSpace(s)
 	if value == "" || strings.EqualFold(value, "transparent") {
@@ -829,23 +836,27 @@ func parseColor(field, s string) (uint32, error) {
 	}
 
 	if hex, ok := strings.CutPrefix(value, "#"); ok {
-		if len(hex) == 3 || len(hex) == 4 {
-			var full strings.Builder
-			for _, c := range hex {
-				full.WriteRune(c)
-				full.WriteRune(c)
+		var buf [8]byte
+		switch len(hex) {
+		case 3, 4:
+			for i := 0; i < len(hex); i++ {
+				buf[2*i], buf[2*i+1] = hex[i], hex[i]
 			}
-			hex = full.String()
+			hex = string(buf[:2*len(hex)])
 		}
 		if len(hex) == 6 {
-			hex += "ff"
+			copy(buf[:], hex)
+			buf[6], buf[7] = 'f', 'f'
+			hex = string(buf[:])
 		}
 		if len(hex) == 8 {
 			if v, err := strconv.ParseUint(hex, 16, 32); err == nil {
 				return uint32(v), nil
 			}
 		}
+	} else if v, ok := namedColors[strings.ToLower(value)]; ok {
+		return v, nil
 	}
 
-	return 0, fmt.Errorf("%s: %w %q (use #RGB, #RGBA, #RRGGBB or #RRGGBBAA)", field, errInvalidColor, s)
+	return 0, fmt.Errorf("%s: %w %q (use #RGB, #RGBA, #RRGGBB, #RRGGBBAA or a basic name such as white)", field, errInvalidColor, s)
 }

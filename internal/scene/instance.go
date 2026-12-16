@@ -87,3 +87,27 @@ func Restore(objects []Object) {
 		}
 	}
 }
+
+func Compact(objects []Object) []Object {
+	out := objects[:0:0]
+	for _, o := range objects {
+		switch v := o.(type) {
+		case nil:
+			continue
+		case *Instance:
+			if v == nil {
+				continue
+			}
+		case *Camera:
+			if v == nil {
+				continue
+			}
+		case *Light:
+			if v == nil {
+				continue
+			}
+		}
+		out = append(out, o)
+	}
+	return out
+}

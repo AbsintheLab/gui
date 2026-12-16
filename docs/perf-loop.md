@@ -356,3 +356,24 @@ Próximos passos:
 5. Culling no paint; hit_test sem cairo; OnFrame pelo frame clock do GTK.
 6. go-only: C bloqueante sem cgo, Windows em Go puro, fila plana de eventos.
 7. README: Pages, Use, Async, Do, SetFPS, Hover, Display, audio sem placa.
+
+## 2026-12-16 18:22 UTC (execução 17)
+
+Mudou:
+- parseColor sem alocação (#RGB/#RGBA usavam strings.Builder): BenchmarkParseColor 32,7 ns/op, 0 allocs. Aceita nomes básicos (white, black, red, green, blue, yellow, cyan, magenta, gray/grey, orange, purple), então "white" não dá mais panic no Start. Teste TestParseColor.
+- Vulkans.Apply ignora objetos nil (antes: SIGSEGV em scene.Restore com *Instance nil); scene.Compact.
+
+Verificação: go vet, build, test no Linux e cross-compile Windows (mingw) passando. Windows não executado. go-only sem avanço.
+
+Relatório do Testador (xvfb + injetor XTest, 5 projetos): build frio 56 s, cache 0,64 s; binário 4,8-4,9 MB (5,5 MB com Vulkan+WebView+audio); RSS ocioso 76,6 MB (81 MB com audio/Vulkan); CPU ociosa 0,25-1,25% (2,5% com OnFrame 60 Hz); 2000 linhas = 80,6 MB, 88 MB após 60 Navigate/Back (não distingue vazamento de lixo ainda não coletado). Abertos: estilo do App ignora borda/raio; Div com Height não recorta nem rola; Text com Width fixo corta a palavra; SetFPS(<=0) vira 60 em silêncio; OnClick repetido sobrescreve; ~38 linhas ALSA/JACK sem placa; Enter em Input sem OnSubmit; Button sem estilo tem alvo de ~8 px; sem SetPosition/Size/OnResize; README sem Pages/Use/Async/Do/SetFPS/Hover/Display.
+
+Relatório do Analista: deadlock de engine_set_root não existe (riscado). Novos: sem Canvas 2D, sem tema do sistema, Async depois do Start é ignorado em silêncio, post não checa stop (fila cresce depois do fim), history sem teto, Hover não zera campos (merge só copia não-zero), toC/merge por reflect por elemento com Hover (~3 mil merges por Navigate numa lista de 3000), Apply O(n²), Camera.Position+LookAt+Fov = 3 cgo, refresh O(N) em todo evento (inclui mensagens de WebView), guiWebEvent com GoString+closure sem coalescer, vulkan_tick com queue_draw por tick e fence sem timeout, WebViews.SetURL pode vazar view se o mount falhar. Corrigido: só nil em Apply e cores.
+
+Próximos passos:
+1. Dirty por Bind/SetText (State[T]) para o refresh pular a varredura; SetText seguro fora do loop.
+2. Clip + scroll vertical em Div; Display padrão block; borda/raio no estilo do App; padding mínimo em Button.
+3. post descartar com loop parado; Async depois do Start; Hover que zera campos; cache de C.Style por *Styles (sem reflect por elemento).
+4. Lote de cena (engine_scene_batch); Light viva; fence com timeout.
+5. Arena no mount; fila plana de eventos; Windows com lote real.
+6. go-only: C bloqueante sem cgo, Windows em Go puro.
+7. README: Pages, Use, Async, Do, SetFPS, Hover, Display, cor, OnClick, audio sem placa.
