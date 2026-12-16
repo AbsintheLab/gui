@@ -5,6 +5,7 @@ package gui
 */
 import "C"
 import (
+	"encoding/binary"
 	"fmt"
 	"slices"
 	"strings"
@@ -58,6 +59,7 @@ type loop struct {
 	stop  chan struct{}
 	done  chan struct{}
 	texts []*Texts
+	batch []byte
 }
 
 var running atomic.Pointer[loop]
@@ -99,10 +101,17 @@ func (l *loop) run() {
 }
 
 func (l *loop) refresh() {
+	b := l.batch[:0]
 	for _, t := range l.texts {
 		if s, changed := t.current(); changed {
-			C.engine_set_text(C.uintptr_t(t.id), (*C.char)(unsafe.Pointer(unsafe.StringData(s))), C.size_t(len(s)))
+			b = binary.NativeEndian.AppendUint64(b, uint64(t.id))
+			b = binary.NativeEndian.AppendUint64(b, uint64(len(s)))
+			b = append(b, s...)
 		}
+	}
+	l.batch = b
+	if len(b) > 0 {
+		C.engine_set_texts((*C.char)(unsafe.Pointer(&b[0])), C.size_t(len(b)))
 	}
 }
 

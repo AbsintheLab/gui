@@ -824,6 +824,21 @@ void engine_set_text(uintptr_t id, const char *text, size_t len) {
     }
 }
 
+void engine_set_texts(const char *records, size_t size) {
+    size_t at = 0;
+    while (at + 16 <= size) {
+        uint64_t id, len;
+        memcpy(&id, records + at, 8);
+        memcpy(&len, records + at + 8, 8);
+        at += 16;
+        if (len > size - at) {
+            break;
+        }
+        engine_set_text((uintptr_t)id, records + at, (size_t)len);
+        at += (size_t)len;
+    }
+}
+
 bool engine_set_root(Element *children, size_t len) {
     HWND hwnd = engine_window;
     if (!hwnd) {

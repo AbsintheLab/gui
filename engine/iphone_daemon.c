@@ -8,6 +8,11 @@ void engine_start(App *app) {
 void engine_set_text(uintptr_t id, const char *text, size_t len) {
 }
 
+void engine_set_texts(const char *records, size_t size) {
+    (void)records;
+    (void)size;
+}
+
 bool engine_set_root(Element *children, size_t len) {
     return false;
 }

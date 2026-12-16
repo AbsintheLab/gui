@@ -34,6 +34,7 @@ var pads = struct {
 	focused bool
 	state   [maxGamepads]padState
 	blocked [maxGamepads]uint32 // held while unfocused; ignored until released
+	applied [maxGamepads]uint32 // buttons already turned into key presses
 }{}
 
 // padKeys holds the Key of each button, built once so Key does not allocate per frame.
@@ -51,6 +52,7 @@ func resetGamepads() {
 	pads.focused = false
 	clear(pads.state[:])
 	clear(pads.blocked[:])
+	clear(pads.applied[:])
 	pads.Unlock()
 }
 
@@ -60,10 +62,17 @@ func applyPadLocked(i int) {
 	if pads.focused {
 		buttons = pads.state[i].buttons &^ pads.blocked[i]
 	}
+	changed := buttons ^ pads.applied[i]
+	pads.applied[i] = buttons
+	if changed == 0 {
+		return
+	}
 	keys.Lock()
 	defer keys.Unlock()
 	for b := range padButtons {
-		setKeyLocked(padKeys[i][b], buttons&(1<<b) != 0)
+		if changed&(1<<b) != 0 {
+			setKeyLocked(padKeys[i][b], buttons&(1<<b) != 0)
+		}
 	}
 }
 

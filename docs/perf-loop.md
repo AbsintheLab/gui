@@ -75,3 +75,24 @@ Próximos passos:
 5. OnFrame via frame clock do GTK; Vulkan sob demanda; cache de PangoLayout.
 6. Setters vivos (SetStyle, Input.SetValue, Button.SetText); Display "none"; scroll/overflow.
 7. go-only: trampolim real em .syso, fila plana de eventos.
+
+## 2026-12-16 05:22 UTC (execução 4)
+
+Mudou:
+- refresh agrupa todos os textos alterados num buffer reutilizável e faz uma chamada cgo (engine_set_texts) com um malloc e um g_idle_add por lote, em vez de um por texto. BenchmarkRefreshChanged, 1000 Texts mudando: 120 µs/op, depois 40 µs/op (alocações Go iguais, ~990, vindas do strconv). Windows: laço sobre engine_set_text, não executado. Stubs darwin/iphone/android adicionados.
+- Gamepad: applyPadLocked só chama setKeyLocked nos botões que mudaram (XOR com pads.applied), sem 16 lookups e lock de keys por evento.
+
+Verificação: go vet, build, test no Linux e cross-compile Windows (mingw) passando.
+
+Relatório do Testador (xvfb, list/transp/pad/async/edge): build com cache 0,75 s; binário 4,8 MB; RSS ocioso 77 MB (87,6 MB com 5000 Texts); CPU ociosa 0-0,75%, mas 5000 Texts + OnFrame 60 Hz = 31% (refresh varre tudo). Sem pânico nem vazamento. Atritos: Bind de float64 sem formato ('g' -1 mostra 1.0166666666666666); sem Size/OnResize/SetSize vivo; sem API para saber se a transparência está ativa; Every(0), Bind(&struct), Do/Close antes do Start são no-op silenciosos; sem como injetar gamepad em testes; README sem Async/Do/Pages/Hover/SetFPS/Gamepad. Não verificado: transparência visual, resize por arrasto, gamepad real.
+
+Relatório do Analista: gamepad Linux manda callback a cada SYN_REPORT sem filtrar duplicatas (engine/linux/gamepad.c gamepad_send); Key.Pressed/Click/Hold alocam estado ao consultar (keyLocked); audio.SetVolume não limita em cima nem NaN; audio_load decodifica síncrono sob startMu; engine_web/audio fazem malloc+g_idle_add por comando; View.Send faz json.Marshal; vkWaitForFences sem timeout; PangoLayout novo por medição; faltam Eval com retorno, OnLoad/OnTitle, OnEnd de áudio, rumble. Corrigido: só o diff de botões do gamepad (Go).
+
+Próximos passos:
+1. Dirty flag por Bind (Value[T]/Signal) para o refresh não varrer 5000 Texts a 60 Hz; relayout parcial do Text alterado.
+2. gamepad_send com memcmp do último estado; keyLocked sem alocar em leitura; SetVolume com clamp/NaN.
+3. Teclas por enum numérico; batch para engine_web/audio/instance.
+4. OnFrame via frame clock do GTK; Vulkan sob demanda; cache de PangoLayout.
+5. Scroll/overflow e flex; Bind com formato; Size/OnResize.
+6. go-only: trampolim real em .syso, fila plana de eventos (o buffer de engine_set_texts já é um passo nessa direção).
+7. README: Async (roda no loop da UI), Do, Pages, Hover, SetFPS, Gamepad.

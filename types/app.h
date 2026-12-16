@@ -79,6 +79,7 @@ void engine_set_mouse_lock(bool lock);
 void engine_start(App *app);
 
 void engine_set_text(uintptr_t id, const char *text, size_t len);
+void engine_set_texts(const char *records, size_t size);
 
 // Swaps the window's elements. Blocks until the engine has copied them; false if no window is open.
 bool engine_set_root(Element *children, size_t len);

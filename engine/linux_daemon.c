@@ -20,6 +20,11 @@ typedef struct {
 } TextUpdate;
 
 typedef struct {
+    size_t size;
+    char   records[];
+} TextBatch;
+
+typedef struct {
     uint64_t id;
     int32_t  op;
     char     arg[];
@@ -194,6 +199,26 @@ static gboolean on_set_text(gpointer data) {
         ui_set_text(engine_ui, u->id, u->text, u->len);
     }
     free(u);
+    return G_SOURCE_REMOVE;
+}
+
+static gboolean on_set_texts(gpointer data) {
+    TextBatch *b = data;
+    if (engine_ui) {
+        size_t at = 0;
+        while (at + 16 <= b->size) {
+            uint64_t id, len;
+            memcpy(&id, b->records + at, 8);
+            memcpy(&len, b->records + at + 8, 8);
+            at += 16;
+            if (len > b->size - at) {
+                break;
+            }
+            ui_set_text(engine_ui, id, b->records + at, (size_t)len);
+            at += (size_t)len;
+        }
+    }
+    free(b);
     return G_SOURCE_REMOVE;
 }
 
@@ -658,6 +683,26 @@ void engine_set_text(uintptr_t id, const char *text, size_t len) {
 
     if (!running) {
         free(u);
+    }
+}
+
+void engine_set_texts(const char *records, size_t size) {
+    TextBatch *b = malloc(sizeof(*b) + size);
+    if (!b) {
+        return;
+    }
+    b->size = size;
+    memcpy(b->records, records, size);
+
+    pthread_mutex_lock(&engine_lock);
+    bool running = engine_running;
+    if (running) {
+        g_idle_add(on_set_texts, b);
+    }
+    pthread_mutex_unlock(&engine_lock);
+
+    if (!running) {
+        free(b);
     }
 }
 
