@@ -33,3 +33,16 @@ func BenchmarkCFill1K(b *testing.B) {
 		cfill(&buf[0], len(buf), uint32(i))
 	}
 }
+
+func TestSysStack(t *testing.T) {
+	if sysadd(40, 2) != 42 {
+		t.Fatal("sysadd")
+	}
+}
+
+func BenchmarkSysAdd(b *testing.B) {
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		sink = sysadd(i, 1)
+	}
+}

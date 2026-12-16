@@ -19,3 +19,11 @@ TEXT ·cfill(SB), NOSPLIT, $256-20
 	CALL fill(SB)
 	MOVQ R12, SP
 	RET
+
+TEXT ·sysadd(SB), $32-24
+	LEAQ a+0(FP), AX
+	MOVQ $sysadd(SB), BX
+	MOVQ BX, 0(SP)
+	MOVQ AX, 8(SP)
+	CALL runtime·asmcgocall(SB)
+	RET

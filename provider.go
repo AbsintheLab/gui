@@ -181,6 +181,10 @@ func (a *App) mount() (*mounter, error) {
 // show swaps the window to the page at path. It runs on the loop goroutine.
 func (a *App) show(path string, push bool) {
 	if _, ok := a.pages[path]; !ok {
+		if a.page != "" {
+			fmt.Fprintf(os.Stderr, "gui: Navigate: página %q não registrada (use app.Page)\n", path)
+			return
+		}
 		panic(fmt.Sprintf("gui: Navigate: página %q não registrada (use app.Page)", path))
 	}
 	prev := a.page

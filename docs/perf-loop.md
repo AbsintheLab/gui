@@ -270,3 +270,26 @@ Próximos passos:
 5. Culling no paint; hit_test sem cairo para raio zero; pref_w em cache; Light viva.
 6. go-only: trampolim pela pilha do sistema (cgocall), fila plana de eventos, Windows em Go puro.
 7. README: Pages, Use, Async, Do, SetFPS, Hover, Display, cor, Mouse antes do Start, setters vivos, audio sem placa.
+
+## 2026-12-16 14:22 UTC (execução 13)
+
+Mudou:
+- Navigate para página não registrada depois do Start agora loga no stderr e mantém a página atual (antes: panic). Antes do Start continua panic. Sem medida (correção de robustez).
+- go-only: PoC do trampolim pela pilha do sistema em internal/gocall/sysobench: assembly chama runtime·asmcgocall com C do .syso, CGO_ENABLED=0: 5,7 ns/chamada, 0 alocações (cgo 53 ns). Detalhes e limite (sem entersyscall; C bloqueante exige cgocall/iscgo) em docs/go-only.md.
+
+Verificação: go vet, build, test no Linux e cross-compile Windows (mingw) passando. Windows não executado.
+
+Benchmarks atuais: RefreshUnchanged 3,9 us/op 0 allocs; NamedBind 4,7 ns; SetKeyLocked 75 ns.
+
+Relatório do Testador (4 projetos, xvfb): build frio 61 s, cache 0,6 s; binário 4,8 MB (5,5 MB com audio+Vulkan+WebView); RSS ocioso 78-79 MB; CPU ociosa 0-1%. OnFrame 60 fps estável durante resize; Gamepad sem dispositivo ok. Bugs: container com Height fixo não recorta nem rola (conteúdo sobrepõe o resto); README diz que audio.Load falha sem placa mas devolve Sound (e ALSA/JACK imprime ~38 linhas); Vulkan.OnFrame não dispara sem driver e não há API de disponibilidade; cor "white" panic no Start e SetSize negativo gera Gtk-CRITICAL (não retestados). Faltam Size/OnResize/SetPosition. Não verificado: gamepad real, transparência, arrasto, WebView, Vulkan renderizado, Windows.
+
+Relatório do Analista: race em Button/Texts.SetText fora de Do/Async (sem lock e sem acordar o loop); Windows sem lote real em engine_set_texts (um PostMessage e malloc por registro, windows_daemon.c:833); ids do lote sem geração (texto velho pode cair na árvore nova após set_root); Key(name) com ToLower+lock global por consulta; SetValue não chama OnChange, move caret ao fim; faltam estado reativo, lista/tabela, foco/Tab, menus de contexto, tooltip. Corrigido: só o panic do Navigate.
+
+Próximos passos:
+1. SetText/SetValue seguros fora do loop (atômico ou post) e acordando o loop; dirty por Bind para pular a varredura.
+2. Lote real no Windows (um PostMessage com buffer); geração no cabeçalho do lote.
+3. Overflow/clip/scroll, Append/Clear, Display padrão block; fonte, wrap/elipse.
+4. Erros em vez de panic (cor com nome, Key, Gamepad, PlayAnimation, Start); API de disponibilidade do Vulkan; Size/OnResize.
+5. Key resolvida para índice sem lock; fila plana de eventos; arena no mount.
+6. go-only: C bloqueante sem cgo, Windows em Go puro, fila plana de eventos.
+7. README: audio sem placa, Vulkan.OnFrame sem driver, overflow ausente, SetValue sem OnChange, Mouse/Do antes do Start.

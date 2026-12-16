@@ -18,7 +18,9 @@ Limites do PoC: o assembly aqui só soma dois inteiros; um trampolim real para C
 
 Trampolim real (internal/gocall/sysobench, linux/amd64, CGO_ENABLED=0): C freestanding (c/leaf.c, script c/build.sh) compilado para leaf_linux_amd64.syso, linkado pelo linker interno e chamado de assembly Go na pilha da goroutine (frame de 256 B declarado, SP alinhado em 16, R12 guarda o SP). Medido: função add 2,1 ns/chamada; fill de 1024 uint32 = 192 ns (~0,19 ns/elemento), 0 alocações. Funciona também com cgo ligado. Limite: o C folha usa só a pilha declarada no TEXT; C que chama o SO precisa de runtime.cgocall/pilha do sistema (não testado).
 
+Pilha do sistema (execução 13, linux/amd64, CGO_ENABLED=0): assembly Go chama `runtime·asmcgocall(SB)` direto (referência de assembly, sem linkname) com uma função C do .syso (sysadd, struct de args). Funciona e mede 5,7 ns/chamada, 0 alocações (vs 1,7 ns na pilha da goroutine e 53 ns do cgo). Limite: asmcgocall não faz entersyscall; serve para C curto e sem bloqueio. C que bloqueia (engine_wait) precisa de runtime.cgocall, que lança "cgocall unavailable" sem iscgo; não resolvido.
+
 ## Próximos passos
-1. Trampolim pela pilha do sistema (runtime.cgocall via linkname) para C que chama o SO; .syso windows/amd64 e arm64.
+1. C que bloqueia sem cgo (cgocall exige iscgo); C que chama o SO (libc) no .syso freestanding; .syso windows/amd64 e arm64.
 2. Protótipo de fila plana de eventos (substitui guiInvoke/guiKey/guiMouse).
 3. Windows em Go puro (janela vazia com SyscallN) e medir RSS.
