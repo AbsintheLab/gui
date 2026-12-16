@@ -20,6 +20,8 @@ Trampolim real (internal/gocall/sysobench, linux/amd64, CGO_ENABLED=0): C freest
 
 Pilha do sistema (execução 13, linux/amd64, CGO_ENABLED=0): assembly Go chama `runtime·asmcgocall(SB)` direto (referência de assembly, sem linkname) com uma função C do .syso (sysadd, struct de args). Funciona e mede 5,7 ns/chamada, 0 alocações (vs 1,7 ns na pilha da goroutine e 53 ns do cgo). Limite: asmcgocall não faz entersyscall; serve para C curto e sem bloqueio. C que bloqueia (engine_wait) precisa de runtime.cgocall, que lança "cgocall unavailable" sem iscgo; não resolvido.
 
+Fila plana de eventos (execução 18, internal/evq, linux/amd64): Push+Drain de registros de 20 bytes em buffer Go = 7,5 ns/evento, 0 alocações. Callback C→Go via //export (internal/evq/cbbench, dentro de uma única chamada cgo, então é o melhor caso) = 73,8 ns/evento, sem contar o lock+map de lookup. ~10x mais barato e sem exigir cgo. Limite: falta a parte C que escreve na memória compartilhada de outra thread (ring SPSC) e o engine_wait bloqueante.
+
 ## Próximos passos
 1. C que bloqueia sem cgo (cgocall exige iscgo); C que chama o SO (libc) no .syso freestanding; .syso windows/amd64 e arm64.
 2. Protótipo de fila plana de eventos (substitui guiInvoke/guiKey/guiMouse).

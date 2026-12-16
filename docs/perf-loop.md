@@ -377,3 +377,26 @@ Próximos passos:
 5. Arena no mount; fila plana de eventos; Windows com lote real.
 6. go-only: C bloqueante sem cgo, Windows em Go puro.
 7. README: Pages, Use, Async, Do, SetFPS, Hover, Display, cor, OnClick, audio sem placa.
+
+## 2026-12-16 19:22 UTC (execução 18)
+
+Mudou:
+- Novo internal/evq (fila plana de eventos, PoC go-only) e internal/evq/cbbench (callback //export de referência). Medido: 7,5 ns/evento na fila plana vs 73,8 ns/evento no callback cgo (melhor caso), 0 alocações. Detalhes em docs/go-only.md.
+- Baseline do refresh (sem mudança de código): 1000 Texts sem mudança 6,5 ns/texto (0 allocs); 1000 mudando ~36 µs (1 alloc por texto, do strconv). Eliminar isso exige formatar direto no lote (append); adiado, ganho pequeno.
+
+Verificação: go vet, build, test no Linux e cross-compile Windows (mingw) passando. Windows não executado.
+
+Relatório do Testador (5 projetos, xvfb + XTest): build frio 68 s, cache 0,7 s; binário 4,7-4,9 MB; RSS ocioso 78-79 MB, CPU 0%; lista de 2000 linhas com Bind e Async a 10 Hz: 90-92 MB, 7-8% CPU; 44 consultas Key por quadro ~1,4% CPU; 1 Text com Bind mudando por quadro +3,8% CPU (relayout é o item caro); só audio: 12-20 MB RSS, 500 ciclos Load/Play/Close e 8 goroutines sem race nem vazamento. Bug novo: Input.OnChange que chama Navigate perde o foco a cada tecla (só o primeiro caractere entra); sem Append/Clear nem Focus(). Atritos: faltam nomes de tecla (capslock, super, menu, print, numpad, comma) que dão panic; Shift/Ctrl+A contam como Click de "a" e o modificador também; Ogg rejeitado com "Invalid file"; Text/Bind irmãos colados; Tab não move foco. Não verificado: transparência, arrasto, Vulkan, WebView, gamepad real.
+
+Relatório do Analista: sem IME (GtkIMContext), sem acessibilidade (UI é um widget Cairo), sem escala DPI pública, clipboard só colar e bloqueante (gtk_clipboard_wait_for_text na thread da UI), sem drag and drop, diálogos, multijanela, tray, atalhos, animações. OnFrame usa ticker em goroutine enquanto ui.c já usa gdk_frame_clock (Vulkan tem o clock correto). Plurais inconsistentes (Text→*Texts, Use→*Container), Navigate duplicado em App e children, Mouse float64 vs Styles float32.
+
+Corrigido: nada de bugs (execução de medidas e PoC). Tudo acima ficou aberto.
+
+Próximos passos:
+1. OnFrame pelo frame clock do GTK (um wake-up a menos, sem jitter).
+2. Dirty por Bind/SetText (State[T]); relayout só do Text que mudou; Append/Clear e Focus() para filtrar lista sem Navigate.
+3. Clip + scroll vertical em Div; Display padrão block; estilo padrão de Button; nomes de tecla faltantes sem panic; modificadores separados do Click.
+4. Clipboard copiar/colar assíncrono; diálogos de arquivo; IME no Input; Tab de foco, OnSubmit.
+5. Cache de C.Style por *Styles; lote de cena; arena no mount.
+6. go-only: ring SPSC C→Go + engine_wait ligando ao evq; C que bloqueia sem cgo; Windows em Go puro.
+7. README: Pages, Use, Async, Do, SetFPS, Hover, Display, cor, OnClick, audio sem placa, Ogg.
