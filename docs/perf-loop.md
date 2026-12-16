@@ -293,3 +293,25 @@ Próximos passos:
 5. Key resolvida para índice sem lock; fila plana de eventos; arena no mount.
 6. go-only: C bloqueante sem cgo, Windows em Go puro, fila plana de eventos.
 7. README: audio sem placa, Vulkan.OnFrame sem driver, overflow ausente, SetValue sem OnChange, Mouse/Do antes do Start.
+
+## 2026-12-16 15:22 UTC (execução 14)
+
+Mudou:
+- Navigate depois do Start para página inexistente agora loga de verdade (o filtro em Navigate engolia o caso e o log da execução 13 nunca disparava).
+- Start concorrente (segundo Start enquanto outro roda) agora dá panic claro em vez de SIGABRT em engine_start (realloc invalid next size). Reinício sequencial continua permitido.
+- Sem medidas de desempenho nesta execução (correções de robustez). go-only: sem avanço.
+
+Verificação: go vet, build, test no Linux e cross-compile Windows (mingw) passando. Windows não executado.
+
+Relatório do Testador (4 projetos, xvfb): build frio 63 s, cache 0,7 s; binário 4,8 MB; RSS ocioso 78-79 MB (83 MB com audio+Vulkan), 79,6 MB após 24 Navigate; CPU ociosa ~0%; SetFPS(15) exato. Abertos: cor "white"/"rgb()"/Display "flex" dão panic só no Start; SetSize negativo gera Gtk-CRITICAL; Min>Max sem aviso; Height fixo não recorta; OnClick repetido sobrescreve; Display block não afeta os filhos (inline cola); Button/Input sem estilo padrão ficam invisíveis; audio.Load sem placa devolve sucesso (README errado) e ALSA despeja ~37 linhas; SetVolume sem validação; sem Size/OnResize/Available do Vulkan. Não verificado: WebView, transparência, arrasto, Vulkan renderizado, gamepad, Windows.
+
+Relatório do Analista: bug do log do Navigate (corrigido). Faltam State[T] reativo, OnSubmit/OnFocus, eventos de tecla com modificador, estilo (Opacity, sombra, Position, Gap, TextAlign, % ), headless/Press/Screenshot, OnClose com veto, SetTitle vivo, Eval com retorno, áudio Seek/Duration/OnEnd, recover de panic em callbacks. Custos: registro de callbacks com mutex global+map (~3N allocs no mount), awaitFunc aloca chan+closure por tick, refresh O(N) a cada lote, guiInputChanged com GoString por tecla, Instance.send um cgo por setter (sem lote), Playing() com cgo por consulta, perda de foco varre o mapa de teclas. Corrigido: só Navigate e Start duplo.
+
+Próximos passos:
+1. State[T]/dirty por Bind para pular a varredura; SetText seguro fora do loop.
+2. Arena no mount e registro de callbacks indexado sem mutex/map; fila plana de eventos; lote de transformações de cena.
+3. Overflow/clip/scroll, Display padrão block, Append/Clear; fonte, wrap/elipse; estilo padrão de Button/Input.
+4. Erros em vez de panic (cor com nome, Key, Gamepad, Start); validação de SetSize/Min/Max; Size/OnResize; vulkan.Available().
+5. recover de panic em callbacks; OnClick acumulativo ou doc.
+6. go-only: C bloqueante sem cgo, Windows em Go puro, fila plana.
+7. README: Display, Hover, SetFPS, Pages, Start único, audio sem placa.

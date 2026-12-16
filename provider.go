@@ -20,6 +20,7 @@ import (
 	"os"
 	"runtime"
 	"slices"
+	"sync/atomic"
 	"time"
 	"unsafe"
 
@@ -29,7 +30,13 @@ import (
 	"github.com/AbsintheLab/gui/webview"
 )
 
+var startActive atomic.Bool
+
 func (a *App) Start() {
+	if !startActive.CompareAndSwap(false, true) {
+		panic("gui: Start já está em execução")
+	}
+	defer startActive.Store(false)
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 
