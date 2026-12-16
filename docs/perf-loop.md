@@ -54,3 +54,24 @@ Próximos passos:
 4. Vulkan sob demanda; dirty rect; cache de PangoLayout.
 5. Scroll/overflow e flex (maior buraco funcional).
 6. go-only: trampolim real em .syso, fila plana de eventos.
+
+## 2026-12-16 04:22 UTC (execução 3)
+
+Mudou:
+- Mouse: uma chamada cgo por movimento (engine_mouse_motion → guiMotion, um lock) em vez de duas (MOVE + POSITION), no Linux e no Windows. Antes ~2 travessias e 2 locks por evento; agora 1 e 1. Não medido em ns (depende de evento real); Windows não executado.
+- Navigate para página inexistente agora é ignorado em vez de panic no loop.
+
+Verificação: go vet, build, test e cross-compile Windows (mingw) passando.
+
+Relatório do Testador (xvfb, 7 projetos): build frio ~53 s, com cache 0,6 s; binário 4,7-4,8 MB (5,5 MB com Vulkan); RSS ocioso 79 MB, ~2 KB por Text; 2000 ciclos Navigate/Back sem vazamento (79 MB). Um Bind mudando por quadro com N Texts irmãos custa CPU proporcional a N a 60 Hz (10 = 4%, 1000 = 12%, 5000 = 27%, 20000 = 79%): falta dirty rect/relayout parcial. Async roda na goroutine do loop da UI e congela tudo se bloquear (sem doc). Texts inline colam sem espaço e sem scroll. Display "none" dá panic; números sem validação; SetFPS tem teto ~66 não documentado; sem sinal de Vulkan indisponível. Não verificados: Hover, composição, cena Vulkan, cliques (sem xdotool).
+
+Relatório do Analista (novo): KeyHandler faz string+map por tecla/clique (usar enum numérico); Key.Hold aloca map e usa mutex global; app.Key valida com slices.Contains por chamada; callbacks sob mutex global; engine_set_text/web/instance/camera fazem malloc+lock+g_idle_add por chamada (fazer engine_set_texts em lote); mount faz closure de release por campo (usar arena); parseColor a cada mount; ticker do OnFrame aloca closure por tick. API: Input.SetValue e SetText de Button/Text não atualizam após o Start; Maximize é toggle; erro vs panic inconsistente; unidades float32/float64 misturadas; faltam eventos de janela, Show/Hide, SetStyle vivo, Screenshot e Stats. Corrigido: só o mouse e o Navigate acima.
+
+Próximos passos:
+1. Value[T]/Signal com Set() que marca dirty; refresh só dos dirty; relayout parcial do Text alterado (maior custo medido).
+2. engine_set_texts em lote (arena, um g_idle_add); mesmo para web/instance/camera.
+3. Teclas por enum numérico (sem string/map/alloc), constantes gui.KeyW; Key sem mutex global.
+4. Async em goroutine própria (ou documentar); README: Async, Do, Pages, Hover, SetFPS, Display.
+5. OnFrame via frame clock do GTK; Vulkan sob demanda; cache de PangoLayout.
+6. Setters vivos (SetStyle, Input.SetValue, Button.SetText); Display "none"; scroll/overflow.
+7. go-only: trampolim real em .syso, fila plana de eventos.

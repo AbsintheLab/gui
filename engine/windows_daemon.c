@@ -566,14 +566,11 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             return 0; // raw input reports locked movement
         }
         int x = (short)LOWORD(lp), y = (short)HIWORD(lp);
-        if (mouse_have_last) {
-            engine_mouse(GUI_MOUSE_MOVE, x - mouse_last_x, y - mouse_last_y);
-        }
+        double scale = (double)BASE_DPI / window_dpi(hwnd);
+        engine_mouse_motion(mouse_have_last ? x - mouse_last_x : 0, mouse_have_last ? y - mouse_last_y : 0, x * scale, y * scale);
         mouse_last_x = x;
         mouse_last_y = y;
         mouse_have_last = true;
-        double scale = (double)BASE_DPI / window_dpi(hwnd);
-        engine_mouse(GUI_MOUSE_POSITION, x * scale, y * scale);
         ui_mouse_move(w->ui, x, y);
         return 0;
     }

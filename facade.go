@@ -373,7 +373,11 @@ func (a *App) Page(path string, page ComponentFunc) *App {
 
 // Navigate rebuilds the window with the page at path. State declared inside the page starts over.
 func (a *App) Navigate(path string) {
-	a.loop.post(func() { a.show(path, true) })
+	a.loop.post(func() {
+		if _, ok := a.pages[path]; ok {
+			a.show(path, true)
+		}
+	})
 }
 
 // Back returns to the previous page, if there is one.

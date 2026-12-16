@@ -346,6 +346,15 @@ func guiMouse(kind C.int32_t, x, y C.double) {
 	}
 }
 
+//export guiMotion
+func guiMotion(dx, dy, x, y C.double) {
+	mouse.Lock()
+	mouse.dx += float64(dx)
+	mouse.dy += float64(dy)
+	mouse.x, mouse.y = float64(x), float64(y)
+	mouse.Unlock()
+}
+
 //export guiWebEvent
 func guiWebEvent(id C.uint64_t, kind C.int32_t, data *C.char) {
 	l := running.Load()

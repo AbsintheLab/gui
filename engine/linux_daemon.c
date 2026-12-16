@@ -354,13 +354,10 @@ static gboolean on_motion(GtkWidget *w, GdkEventMotion *e, gpointer data) {
         }
         return TRUE;
     }
-    if (mouse_have_last) {
-        engine_mouse(GUI_MOUSE_MOVE, e->x - mouse_last_x, e->y - mouse_last_y);
-    }
+    engine_mouse_motion(mouse_have_last ? e->x - mouse_last_x : 0, mouse_have_last ? e->y - mouse_last_y : 0, e->x, e->y);
     mouse_last_x = e->x;
     mouse_last_y = e->y;
     mouse_have_last = true;
-    engine_mouse(GUI_MOUSE_POSITION, e->x, e->y);
     int edge = resize_edge(w, e->x, e->y);
     if (edge < 0) {
         ui_mouse_move(data, (float)e->x, (float)e->y);

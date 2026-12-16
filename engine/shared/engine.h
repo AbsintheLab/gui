@@ -10,6 +10,7 @@ KeyHandler    engine_key_handler(void);
 
 // Reports a mouse event to Go, if a mouse handler is set. kind is a GUI_MOUSE_*.
 void engine_mouse(int32_t kind, double x, double y);
+void engine_mouse_motion(double dx, double dy, double x, double y);
 
 // Reports a key to Go, if a key handler is set.
 void engine_key(const char *key, bool down);

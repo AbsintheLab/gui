@@ -8,6 +8,7 @@ extern void guiInvoke(uintptr_t fn_id);
 extern void guiInputChanged(uintptr_t fn_id, char *value);
 extern void guiKey(char *key, bool down);
 extern void guiMouse(int32_t kind, double x, double y);
+extern void guiMotion(double dx, double dy, double x, double y);
 extern void guiWebEvent(uint64_t view_id, int32_t kind, char *data);
 extern void guiGamepad(int32_t index, GamepadState *state);
 extern void guiGamepadFocus(bool focused);
@@ -83,6 +84,7 @@ func (a *App) Start() {
 	a.c.pointer_lock = C.bool(a.pointerLock)
 	a.c.fullscreen = C.bool(a.fullscreen.Load())
 	C.engine_set_mouse_handler(C.MouseHandler(C.guiMouse))
+	C.engine_set_motion_handler(C.MotionHandler(C.guiMotion))
 	C.engine_set_web_handler(C.WebHandler(C.guiWebEvent))
 	resetGamepads()
 	C.engine_set_gamepad_handlers(C.GamepadHandler(C.guiGamepad), C.GamepadFocusHandler(C.guiGamepadFocus))
