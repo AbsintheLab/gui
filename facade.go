@@ -34,6 +34,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -489,7 +490,11 @@ func (v *Vulkans) OnFrame(fn func(dt float64)) *Vulkans {
 func (v *Vulkans) Apply(objects ...vulkan.Object) *Vulkans {
 	scene.Restore(objects)
 	v.mu.Lock()
-	v.objects = append(v.objects, objects...)
+	for _, o := range objects {
+		if !slices.Contains(v.objects, o) {
+			v.objects = append(v.objects, o)
+		}
+	}
 	v.mu.Unlock()
 
 	var s C.Scene

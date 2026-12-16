@@ -141,3 +141,24 @@ Próximos passos:
 6. OnFrame via frame clock do GTK; Vulkan sob demanda; cache de PangoLayout.
 7. go-only: trampolim pela pilha do sistema (cgocall), fila plana de eventos, Windows em Go puro.
 8. README: Pages, Async, Do, Hover, SetFPS, Gamepad, Display, Click por quadro.
+
+## 2026-12-16 08:35 UTC (execução 7)
+
+Mudou:
+- Vulkans.Apply não acumula mais o mesmo objeto em v.objects a cada chamada (antes o remount/Navigate repetia câmeras, luzes e instâncias já aplicadas). Não medido em ns.
+
+Verificação: go vet, build, test no Linux e cross-compile Windows (mingw) passando. Windows não executado.
+
+Relatório do Testador (xvfb + xdotool, 5 projetos): build frio 67-73 s, com cache 0,76 s; binário 4,75-4,83 MB; RSS ocioso 78-79 MB (101 MB com 10 mil Texts); CPU ociosa 0 ticks, ~1% com OnFrame. Bugs ainda abertos: Input.SetValue e Button.SetText após o Start não atualizam a tela; Display "none" dá panic em Navigate (provider.go:189); Key.Click contou 8 de 20 toques rápidos (xdotool 5 ms); sem scroll. Atritos: Texts/Inputs inline e sem borda por padrão; Display só aceita inline/block, sem documentação. Não verificado: fechar janela sem barra, transparência com compositor, Vulkan/WebView/áudio/gamepad.
+
+Relatório do Analista: Light não é viva (scene.go:104, mudanças depois do Apply nunca chegam à GPU); PlayAnimation, Gamepad(i) e Gamepad.Key dão panic enquanto LoadModel/audio.Load devolvem erro; Instance.Place e Model.Place com o mesmo nome e significados diferentes; Camera.changed, Instance.Place/PlayAnimation/Remove fazem calloc+lock+g_idle_add por chamada (falta lote); Eval sem retorno; Sound sem finalizer, OnEnd, Seek, PlayOneShot; audio_load decodifica sob startMu; Key por string faz ToLower+Index por consulta. Corrigido: só o acúmulo de v.objects.
+
+Próximos passos:
+1. Setters vivos (Input.SetValue, Button.SetText) via ids de elemento no lote de engine_set_texts.
+2. Display "none" e provider.go:189 virarem erro; Click com latch entre quadros (o Testador ainda vê perda; a mudança presses==clicked em callback.go:276 não bastou).
+3. Light viva (mutex + changed + engine_set_light); PlayAnimation/Gamepad com erro em vez de panic.
+4. Lote para engine_instance/camera/web/audio; teclas por enum numérico.
+5. Dirty flag por Bind (Value[T]); scroll/overflow e flex; Bind com formato.
+6. OnFrame via frame clock do GTK; Vulkan sob demanda; cache de PangoLayout.
+7. go-only: trampolim pela pilha do sistema (cgocall), fila plana de eventos, Windows em Go puro.
+8. README: Display, Pages, Async, Do, Hover, SetFPS, Gamepad, Click por quadro, setters só antes do Start.
