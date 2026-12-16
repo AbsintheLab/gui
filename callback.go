@@ -1,6 +1,7 @@
 package gui
 
 /*
+#include <string.h>
 #include "types/app.h"
 */
 import "C"
@@ -223,7 +224,7 @@ func keyLocked(name string) *keyState {
 	k := keys.state[name]
 	if k == nil {
 		k = &keyState{}
-		keys.state[name] = k
+		keys.state[strings.Clone(name)] = k
 	}
 	return k
 }
@@ -241,7 +242,7 @@ func guiKey(key *C.char, down C.bool) {
 		}
 		return
 	}
-	setKeyLocked(C.GoString(key), bool(down))
+	setKeyLocked(unsafe.String((*byte)(unsafe.Pointer(key)), C.strlen(key)), bool(down))
 }
 
 // setKeyLocked records a press or release; keys must be locked.

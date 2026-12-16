@@ -248,3 +248,25 @@ Próximos passos:
 5. Diálogos de arquivo e clipboard público; widgets Checkbox/Slider/Image.
 6. go-only: trampolim pela pilha do sistema (cgocall), Windows em Go puro.
 7. README: Pages, Use, Async, Do, SetFPS, Hover, Drag, Display, cor, Mouse antes do Start, setters vivos.
+
+## 2026-12-16 13:22 UTC (execução 12)
+
+Mudou:
+- guiKey não aloca mais string por evento de tecla: usa uma visão sem cópia (unsafe.String) do nome vindo do C; a chave do mapa só é copiada (strings.Clone) quando a tecla é nova. Benchmark BenchmarkSetKeyLocked (keys_test.go): 93 ns/op, 0 alocações (o ganho de C.GoString fica fora do benchmark, pois testes não usam cgo). Windows não executado.
+
+Verificação: go vet, build, test no Linux e cross-compile Windows (mingw) passando.
+
+Relatório do Testador (xvfb + xdotool, 4 projetos): build frio 78-87 s, com cache ~0,8 s; binário 4,8 MB (5,5 MB com audio+Vulkan); RSS ocioso 78-79 MB (89 MB com 5000 Texts, 102 MB depois de 100 Navigate); CPU ociosa 0-1% (4% com OnFrame 60 Hz + SetText por quadro). Funcionam: Bind de tipos nomeados e Stringer, setters vivos (Input.SetValue, Button.SetText) via clique e Async, Navigate/Back x100, frameless/transparente, Vulkan sem driver só avisa. Abertos: OnClick repetido sobrescreve em silêncio; cor "white" dá panic no Start; audio.Load devolve nil sem placa de som (README contradiz) e ALSA/JACK despeja ~20 linhas; Navigate para página inexistente sem log; Vulkan.OnFrame não dispara sem driver e não há API de disponibilidade; Input.SetValue não chama OnChange (sem doc); Bind float64 sem formato (37.200000000000003); inline por padrão cola tudo; sem scroll (5000 itens cortados), sem Size/OnResize. Não verificado: Vulkan renderizado, gamepad real, transparência real, WebView, arrasto, resize.
+
+Relatório do Analista: só leitura de código. Novos: WebView sem Eval com retorno/OnLoad/CanGoBack; áudio sem Seek/Duration/OnEnd e Playing() com chamada cgo por consulta; cena sem material/textura/picking/Rotate/Scale e Light/Cam sem Remove; sem getters em Texts/Buttons, sem Hide/Show/Remove, OnSubmit/OnFocus; sem SetTitle vivo, SetIcon, SetPosition, OnClose com veto; sem modo de teste embutido (Press/Screenshot); Start sem retorno de erro. Custos: guiKey (corrigido), callbacks sob mutex global + map, mount com C.CString e closure por campo (~3N allocs), ~33 pontos engine_* sem lote, Inputs com mutex por refresh. Corrigido: só o alloc do guiKey.
+
+go-only: sem avanço nesta execução.
+
+Próximos passos:
+1. Dirty por Bind (Value[T]) para pular a varredura a 60 Hz; teclas por enum numérico sem lock.
+2. Arena/serialização única no mount (engine_set_root em um []byte); lote para engine_instance/camera/web/audio.
+3. Scroll/overflow, Display padrão block, lista dinâmica sem remontar; fonte, wrap/elipse.
+4. Erros em vez de panic (cor com nome, Key, Gamepad, PlayAnimation, Start); OnClick acumulativo ou doc; log em Navigate inexistente; Bind com formato.
+5. Culling no paint; hit_test sem cairo para raio zero; pref_w em cache; Light viva.
+6. go-only: trampolim pela pilha do sistema (cgocall), fila plana de eventos, Windows em Go puro.
+7. README: Pages, Use, Async, Do, SetFPS, Hover, Display, cor, Mouse antes do Start, setters vivos, audio sem placa.
