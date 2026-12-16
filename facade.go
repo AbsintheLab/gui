@@ -99,6 +99,8 @@ type Buttons struct {
 	Text  string
 	fn    func()
 	Style Styles
+	shown string
+	id    uintptr
 }
 
 type Inputs struct {
@@ -108,6 +110,8 @@ type Inputs struct {
 	value       string
 	queued      bool
 	fn          func(value string)
+	shown       string
+	id          uintptr
 }
 
 type Texts struct {
@@ -602,6 +606,26 @@ func (t *Texts) Bind(ptr any) *Texts {
 			panic(fmt.Sprintf("gui: Bind precisa de um ponteiro, ex.: Bind(&valor), recebeu %T", ptr))
 		}
 		elem := v.Elem()
+		if !elem.Type().Implements(stringerType) && !elem.Type().Implements(errorType) {
+			switch elem.Kind() {
+			case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+				t.read = watchKind(elem.Int, func(v int64) string { return strconv.FormatInt(v, 10) })
+				return t
+			case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+				t.read = watchKind(elem.Uint, func(v uint64) string { return strconv.FormatUint(v, 10) })
+				return t
+			case reflect.Float32, reflect.Float64:
+				bits := elem.Type().Bits()
+				t.read = watchKind(elem.Float, func(v float64) string { return strconv.FormatFloat(v, 'g', -1, bits) })
+				return t
+			case reflect.Bool:
+				t.read = watchKind(elem.Bool, strconv.FormatBool)
+				return t
+			case reflect.String:
+				t.read = watchKind(elem.String, func(v string) string { return v })
+				return t
+			}
+		}
 		last, first := "", true
 		t.read = func() (string, bool) {
 			s := fmt.Sprint(elem.Interface())
@@ -613,6 +637,24 @@ func (t *Texts) Bind(ptr any) *Texts {
 		}
 	}
 	return t
+}
+
+var (
+	stringerType = reflect.TypeFor[fmt.Stringer]()
+	errorType    = reflect.TypeFor[error]()
+)
+
+func watchKind[T comparable](get func() T, format func(T) string) func() (string, bool) {
+	var last T
+	first := true
+	return func() (string, bool) {
+		v := get()
+		if !first && (v == last || v != v && last != last) {
+			return "", false
+		}
+		last, first = v, false
+		return format(v), true
+	}
 }
 
 func watch[T comparable](p *T, format func(T) string) func() (string, bool) {

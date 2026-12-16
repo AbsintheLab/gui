@@ -1232,7 +1232,7 @@ void ui_cancel_press(Ui *ui) {
 }
 
 void ui_set_text(Ui *ui, uintptr_t id, const char *text, size_t len) {
-    if (id >= ui->nodes_len || ui->nodes[id].kind != ELEMENT_TEXT) {
+    if (id >= ui->nodes_len || (ui->nodes[id].kind != ELEMENT_TEXT && ui->nodes[id].kind != ELEMENT_BUTTON)) {
         return;
     }
     Node *n = &ui->nodes[id];
@@ -1244,6 +1244,22 @@ void ui_set_text(Ui *ui, uintptr_t id, const char *text, size_t len) {
     } else {
         shape_node(n);
     }
+}
+
+void ui_set_input(Ui *ui, uintptr_t id, const char *text, size_t len) {
+    if (id >= ui->nodes_len || ui->nodes[id].kind != ELEMENT_INPUT) {
+        return;
+    }
+    Node *n = &ui->nodes[id];
+    n->value_len = 0;
+    if (input_reserve(n, len)) {
+        memcpy(n->value, text, len);
+        n->value_len = len;
+        n->value[len] = 0;
+    }
+    n->caret = n->value_len;
+    input_relayout(ui, n);
+    ui->dirty = true;
 }
 
 bool ui_key_press(Ui *ui, GdkEventKey *e) {

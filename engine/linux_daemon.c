@@ -216,7 +216,11 @@ static gboolean on_set_texts(gpointer data) {
             if (len > b->size - at) {
                 break;
             }
-            ui_set_text(engine_ui, id, b->records + at, (size_t)len);
+            if (id >> 63) {
+                ui_set_input(engine_ui, (uintptr_t)(id & INT64_MAX), b->records + at, (size_t)len);
+            } else {
+                ui_set_text(engine_ui, id, b->records + at, (size_t)len);
+            }
             at += (size_t)len;
         }
         gtk_widget_queue_draw(engine_ui->widget);

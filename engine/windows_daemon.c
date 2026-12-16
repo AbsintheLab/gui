@@ -417,7 +417,11 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_GUI_SET_TEXT: {
         TextUpdate *u = (TextUpdate *)lp;
         if (w && w->ui) {
-            ui_set_text(w->ui, u->id, u->text, u->len);
+            if (u->id >> 63) {
+                ui_set_input(w->ui, (uintptr_t)(u->id & INT64_MAX), u->text, u->len);
+            } else {
+                ui_set_text(w->ui, u->id, u->text, u->len);
+            }
         }
         free(u);
         return 0;

@@ -53,13 +53,15 @@ func lookup(id C.uintptr_t) any {
 }
 
 type loop struct {
-	mu    sync.Mutex
-	queue []func()
-	wake  chan struct{}
-	stop  chan struct{}
-	done  chan struct{}
-	texts []*Texts
-	batch []byte
+	mu      sync.Mutex
+	queue   []func()
+	wake    chan struct{}
+	stop    chan struct{}
+	done    chan struct{}
+	texts   []*Texts
+	buttons []*Buttons
+	inputs  []*Inputs
+	batch   []byte
 }
 
 var running atomic.Pointer[loop]
@@ -100,6 +102,14 @@ func (l *loop) run() {
 	}
 }
 
+const inputFlag = 1 << 63
+
+func appendRecord(b []byte, id uint64, s string) []byte {
+	b = binary.NativeEndian.AppendUint64(b, id)
+	b = binary.NativeEndian.AppendUint64(b, uint64(len(s)))
+	return append(b, s...)
+}
+
 func (l *loop) refresh() {
 	b := l.batch[:0]
 	for _, t := range l.texts {
@@ -107,6 +117,21 @@ func (l *loop) refresh() {
 			b = binary.NativeEndian.AppendUint64(b, uint64(t.id))
 			b = binary.NativeEndian.AppendUint64(b, uint64(len(s)))
 			b = append(b, s...)
+		}
+	}
+	for _, t := range l.buttons {
+		if t.Text != t.shown {
+			t.shown = t.Text
+			b = appendRecord(b, uint64(t.id), t.Text)
+		}
+	}
+	for _, in := range l.inputs {
+		in.mu.Lock()
+		v, changed := in.value, in.value != in.shown
+		in.shown = v
+		in.mu.Unlock()
+		if changed {
+			b = appendRecord(b, uint64(in.id)|inputFlag, v)
 		}
 	}
 	l.batch = b
@@ -153,7 +178,7 @@ func guiInputChanged(id C.uintptr_t, value *C.char) {
 func (in *Inputs) changed(value string) {
 	l := running.Load()
 	in.mu.Lock()
-	in.value = value
+	in.value, in.shown = value, value
 	post := l != nil && in.fn != nil && !in.queued
 	if post {
 		in.queued = true

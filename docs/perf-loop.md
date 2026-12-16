@@ -225,3 +225,26 @@ Próximos passos:
 6. Fila plana de eventos; lote para instance/camera/web/audio; OnFrame pelo frame clock.
 7. go-only: trampolim pela pilha do sistema (cgocall), Windows em Go puro.
 8. README: Pages, Async, Do, Hover, SetFPS, Display, Gamepad, Mouse antes do Start.
+
+## 2026-12-16 12:22 UTC (execução 11)
+
+Mudou:
+- Setters vivos: Button.SetText e Input.SetValue chamados depois do Start (em handlers, Do ou Async) chegam à tela pelo mesmo lote de engine_set_texts (id com bit 63 para Input; ui_set_input em Linux e Windows; ui_set_text aceita Button). Input digitado não ecoa de volta (shown atualizado em changed). Teste TestRefreshLiveSetters. Não verificado na tela (sem captura); Windows não executado.
+- Bind de tipo nomeado (type Celsius float64, int, uint, bool, string) usa reflect.Kind sem alocar; Stringer e error continuam por fmt.Sprint. Novo benchmark: BenchmarkNamedBindUnchanged 6,9 ns/op, 0 alocações (antes: Sprint por varredura, alocava).
+
+Verificação: go vet, build, test no Linux e cross-compile Windows (mingw) passando.
+
+Relatório do Testador (4 projetos, xvfb): build frio 71-85 s; binário 4,8 MB; RSS ocioso 79 MB (86 MB com 500 Texts, 113 MB com 12 mil Texts, ~36% CPU com Binds de tipos nomeados a 5 Hz, hoje corrigido para tipos básicos); Navigate/Back a 200/s ~55% CPU sem vazamento; SetFPS(30) entregou 30 fps exatos. Sem panic. Abertos: sem Size/OnResize, sem Clear/Append (lista dinâmica só por Navigate), sem scroll (2000 linhas vazam), Display padrão inline sem doc, Do antes do Start executa (doc), README sem Pages/Use/Async/Do/SetFPS/Hover/Drag/Display/cor.
+
+Relatório do Analista: faltam widgets (Checkbox, Slider, Image, Textarea, Select, lista virtualizada), flex/grid/scroll, fonte/wrap/elipse, IME, acessibilidade, DPI/monitores, drop de arquivos, diálogos de arquivo, clipboard público, multijanela, tray, atalhos com modificador, animações, eventos por elemento. Inconsistências: PlayAnimation/Gamepad com panic, Place com dois sentidos, três SetSize, Down vs Bottom, float32/float64, leituras que consomem. Custos: ~33 pontos engine_* sem lote, Key por string, mount sem arena, loop.post com closure, Vulkan readback por quadro. Corrigido: só setters vivos e Bind por Kind.
+
+go-only: sem avanço nesta execução.
+
+Próximos passos:
+1. Key.Clicks() int com contagem; teclas por enum; dirty por Bind (Value[T]) para pular o refresh de 60 Hz.
+2. Fonte, wrap/elipse; scroll/overflow e flex; Display padrão block; lista dinâmica sem remontar tudo.
+3. Culling no paint; hit_test sem cairo para raio zero; pref_w em cache; Light viva; erro em vez de panic em PlayAnimation/Gamepad.
+4. Lote para engine_instance/camera/web/audio; fila plana de eventos; OnFrame pelo frame clock.
+5. Diálogos de arquivo e clipboard público; widgets Checkbox/Slider/Image.
+6. go-only: trampolim pela pilha do sistema (cgocall), Windows em Go puro.
+7. README: Pages, Use, Async, Do, SetFPS, Hover, Drag, Display, cor, Mouse antes do Start, setters vivos.

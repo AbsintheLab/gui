@@ -80,3 +80,47 @@ func TestWatchNaNStable(t *testing.T) {
 		t.Fatal("NaN must not report a change every read")
 	}
 }
+
+func TestRefreshLiveSetters(t *testing.T) {
+	l := newLoop()
+	b := &Buttons{Text: "a", shown: "a"}
+	in := &Inputs{}
+	l.buttons = append(l.buttons, b)
+	l.inputs = append(l.inputs, in)
+	b.SetText("b")
+	in.SetValue("x")
+	l.refresh()
+	if b.shown != "b" || in.shown != "x" {
+		t.Fatalf("shown = %q, %q", b.shown, in.shown)
+	}
+	if len(l.batch) == 0 {
+		t.Fatal("empty batch")
+	}
+}
+
+type celsius float64
+
+func TestBindNamedKind(t *testing.T) {
+	c := celsius(1.5)
+	txt := (&Texts{}).Bind(&c)
+	if s, ok := txt.current(); !ok || s != "1.5" {
+		t.Fatalf("got %q %v", s, ok)
+	}
+	if _, ok := txt.current(); ok {
+		t.Fatal("unchanged reported changed")
+	}
+	c = 2
+	if s, ok := txt.current(); !ok || s != "2" {
+		t.Fatalf("got %q %v", s, ok)
+	}
+}
+
+func BenchmarkNamedBindUnchanged(b *testing.B) {
+	c := celsius(1.5)
+	txt := (&Texts{}).Bind(&c)
+	txt.current()
+	b.ReportAllocs()
+	for b.Loop() {
+		txt.current()
+	}
+}

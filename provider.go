@@ -59,7 +59,7 @@ func (a *App) Start() {
 	if a.loop == nil {
 		a.loop = newLoop()
 	}
-	a.loop.texts = page.texts
+	a.loop.texts, a.loop.buttons, a.loop.inputs = page.texts, page.buttons, page.inputs
 	a.loop.stop, a.loop.done = make(chan struct{}), make(chan struct{}) // closed by an earlier Start
 	running.Store(a.loop)
 	go a.loop.run()
@@ -204,13 +204,15 @@ func (a *App) show(path string, push bool) {
 	a.mounted.free()
 	a.mounted.closeUnused(m)
 	a.mounted = m
-	a.loop.texts = m.texts
+	a.loop.texts, a.loop.buttons, a.loop.inputs = m.texts, m.buttons, m.inputs
 }
 
 type mounter struct {
 	release []func()
 	count   uintptr
 	texts   []*Texts
+	buttons []*Buttons
+	inputs  []*Inputs
 	owned   []*web.View
 	root    *C.Element
 	rootLen C.size_t
@@ -330,6 +332,8 @@ func (b *Buttons) mount(e *C.Element, color string, m *mounter) error {
 		return fmt.Errorf("button %q: %w", b.Text, err)
 	}
 	e.kind = C.ELEMENT_BUTTON
+	b.shown, b.id = b.Text, m.count-1
+	m.buttons = append(m.buttons, b)
 	e.button.text = m.cstring(b.Text)
 	e.button.on_click = m.callback(b.fn)
 	return nil
@@ -340,7 +344,11 @@ func (in *Inputs) mount(e *C.Element, color string, m *mounter) error {
 		return fmt.Errorf("input %q: %w", in.Placeholder, err)
 	}
 	e.kind = C.ELEMENT_INPUT
-	e.input.value = m.cstring(in.Value())
+	in.mu.Lock()
+	in.shown, in.id = in.value, m.count-1
+	in.mu.Unlock()
+	m.inputs = append(m.inputs, in)
+	e.input.value = m.cstring(in.shown)
 	e.input.placeholder = m.cstring(in.Placeholder)
 	e.input.on_change = m.register(in)
 	return nil
