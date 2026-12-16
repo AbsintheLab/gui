@@ -1121,8 +1121,8 @@ static ptrdiff_t hit_test(Ui *ui, int px, int py) {
         }
         BOOL inside = TRUE;
         if (n->shape) {
-            ID2D1PathGeometry_FillContainsPoint(n->shape, point(x - n->rect.left, y - n->rect.top), NULL,
-                                                D2D1_DEFAULT_FLATTENING_TOLERANCE, &inside);
+            n->shape->lpVtbl->Base.FillContainsPoint((ID2D1Geometry *)n->shape, point(x - n->rect.left, y - n->rect.top),
+                                                     NULL, D2D1_DEFAULT_FLATTENING_TOLERANCE, &inside);
         }
         if (inside) {
             return (ptrdiff_t)idx;
