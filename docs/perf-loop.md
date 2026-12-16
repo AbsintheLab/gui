@@ -33,3 +33,24 @@ Mudou:
 Verificação no Windows: go vet, build, test e o teste novo com -race (20 vezes) passando.
 
 Lição: confira com git show --stat que todo arquivo citado no diário entrou no commit antes do push.
+
+## 2026-12-16 03:22 UTC (execução 2)
+
+Mudou:
+- Bind agora cobre int8, int16, uint8, uint16 e time.Duration sem reflect (antes: fmt.Sprint + alocação por Text por varredura). BenchmarkRefreshUnchangedSmallInts, 1000 Texts uint8: 57411 ns/op e 1000 allocs/op, depois 3664 ns/op e 0 allocs/op.
+- PoC go-only (internal/gocall): cgo 53,5 ns/chamada vs trampolim assembly 1,5 ns/chamada. Detalhes em docs/go-only.md.
+
+Verificação: go vet, build, test e cross-compile Windows (mingw) passando. Windows não executado.
+
+Relatório do Analista (resumo): o OnFrame posta no loop a cada tick, então refresh varre todos os Texts a ~60 Hz sempre que há OnFrame (o lote só ajuda sem OnFrame); guiKey aloca string por tecla e guiMouse faz uma chamada cgo por evento; mount faz um C.CString por campo e engine_set_root copia de novo; engine_set_text faz malloc+g_idle_add por texto; PangoLayout recriado a cada set_text; engine_set_root bloqueia o loop; Mouse() liga pointerLock como efeito colateral; mistura panic/erro e português/inglês. Faltam: scroll/overflow, flex, API de fonte, atualização incremental de Style, eventos por elemento, clipboard público, diálogos, DnD, imagem, widgets, acessibilidade, multijanela, tray. Corrigido: só o Bind reflect (acima). O resto ficou.
+
+Relatório do Testador (xvfb, 6 projetos): build frio 64 s, com cache 0,8 s; binário 4,75 MB (5,47 MB com Vulkan); RSS ocioso 76-77 MB (81,5 MB com áudio); CPU ociosa 0%, exceto OnFrame a 30 fps = 2,6%. Form, Pages, frameless Drag, mouse e teclado funcionam. Bugs: Navigate para página inexistente dá panic no loop e derruba o app; Style inválido dá panic no Start; audio.Load sem placa de som devolve nil e SetVolume não valida; elementos inline por padrão e Input/Button sem borda tornam o exemplo do README confuso; sem SetPosition. README sem Pages/Async/Do/Use/Hover/SetFPS. Nada disso foi corrigido nesta execução.
+
+Próximos passos:
+0. Navigate para página inexistente: erro em vez de panic; README sobre Pages/Async/Do.
+1. Dirty flag por Bind para o refresh não varrer a 60 Hz com OnFrame; guiKey sem alocação (Key com ponteiro resolvido).
+2. OnFrame via frame clock do GTK em vez de ticker; pausar sem foco.
+3. Batch de engine_set_text e arena única no mount; coalescer mouse/gamepad em C.
+4. Vulkan sob demanda; dirty rect; cache de PangoLayout.
+5. Scroll/overflow e flex (maior buraco funcional).
+6. go-only: trampolim real em .syso, fila plana de eventos.

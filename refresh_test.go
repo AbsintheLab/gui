@@ -34,3 +34,17 @@ func BenchmarkRefreshUnchanged(b *testing.B) {
 		l.refresh()
 	}
 }
+
+func BenchmarkRefreshUnchangedSmallInts(b *testing.B) {
+	l := newLoop()
+	vals := make([]uint8, 1000)
+	for i := range vals {
+		t := (&Texts{}).Bind(&vals[i])
+		l.texts = append(l.texts, t)
+		t.current()
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		l.refresh()
+	}
+}

@@ -577,6 +577,16 @@ func (t *Texts) Bind(ptr any) *Texts {
 		t.read = watch(p, func(v float32) string { return strconv.FormatFloat(float64(v), 'g', -1, 32) })
 	case *bool:
 		t.read = watch(p, strconv.FormatBool)
+	case *int8:
+		t.read = watch(p, func(v int8) string { return strconv.FormatInt(int64(v), 10) })
+	case *int16:
+		t.read = watch(p, func(v int16) string { return strconv.FormatInt(int64(v), 10) })
+	case *uint8:
+		t.read = watch(p, func(v uint8) string { return strconv.FormatUint(uint64(v), 10) })
+	case *uint16:
+		t.read = watch(p, func(v uint16) string { return strconv.FormatUint(uint64(v), 10) })
+	case *time.Duration:
+		t.read = watch(p, time.Duration.String)
 	default:
 		v := reflect.ValueOf(ptr)
 		if v.Kind() != reflect.Pointer || v.IsNil() {
