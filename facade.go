@@ -615,7 +615,7 @@ func watch[T comparable](p *T, format func(T) string) func() (string, bool) {
 	first := true
 	return func() (string, bool) {
 		v := *p
-		if !first && v == last {
+		if !first && (v == last || v != v && last != last) {
 			return "", false
 		}
 		last, first = v, false

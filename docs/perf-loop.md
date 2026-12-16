@@ -118,3 +118,26 @@ Próximos passos:
 6. OnFrame via frame clock do GTK; Vulkan sob demanda; cache de PangoLayout.
 7. go-only: trampolim real em .syso, fila plana de eventos.
 8. README: Pages, Async, Do, Hover, SetFPS, Gamepad, Display.
+
+## 2026-12-16 07:22 UTC (execução 6)
+
+Mudou:
+- Bind de float32/float64 com NaN não marca mais o Text como alterado em todo refresh (antes NaN != NaN gerava engine_set_texts a 60 Hz). Teste TestWatchNaNStable.
+- keyLocked não aloca mais o mapa de Hold por tecla; é criado só em Hold.
+- PoC go-only real: C freestanding em .syso chamado por trampolim assembly com CGO_ENABLED=0: 2,1 ns/chamada; fill de 1K uint32 em 192 ns, 0 alocações (docs/go-only.md, internal/gocall/sysobench).
+
+Verificação: go vet, build, test no Linux e cross-compile Windows (mingw) passando. Windows não executado.
+
+Relatório do Testador (xvfb + xdotool, 4 projetos): build frio ~64 s, com cache 0,8 s; binário 4,8 MB; RSS ocioso 77 MB (81 MB com audio+Vulkan); CPU ociosa 0-1%, 3,6% com 4 Binds mudando por quadro. Funcionam: Hover, Navigate/Back, Input, Key, Mouse, Bind(&struct), audio.Load inexistente devolve erro. Bugs: Input.SetValue e Button.SetText após o Start não atualizam a tela; Display "none" dá panic no Navigate; Key.Click perde toques rápidos (amostragem por quadro); Bind float64 sem formato; inline por padrão deixa Texts colados. Não verificado: transparência visual e cena Vulkan renderizada.
+
+Relatório do Analista: além do já listado — Key(name) faz ToLower+slices.Contains por chamada; fallback reflect do Bind aloca; provider.go:189 ainda tem panic alcançável por Style inválido em Navigate; Sound.SetVolume encadeável e audio.SetVolume devolve error (inconsistente); AsyncFunc.Every/Wait/At sem doc, Ticks/ExecIn exportados. Corrigido: NaN e mapa de Hold. O resto ficou.
+
+Próximos passos:
+1. Setters vivos (Input.SetValue, Button.SetText): precisa de engine_set_button_text/input_value ou ids de elemento no lote de engine_set_texts.
+2. Display "none" e panic de provider.go:189 virar erro; Click com latch entre quadros.
+3. Dirty flag por Bind (Value[T]) para o refresh não varrer tudo a 60 Hz.
+4. Lote para engine_instance/camera/web/audio; teclas por enum numérico.
+5. Scroll/overflow e flex; Bind com formato; Size/OnResize/SetPosition.
+6. OnFrame via frame clock do GTK; Vulkan sob demanda; cache de PangoLayout.
+7. go-only: trampolim pela pilha do sistema (cgocall), fila plana de eventos, Windows em Go puro.
+8. README: Pages, Async, Do, Hover, SetFPS, Gamepad, Display, Click por quadro.

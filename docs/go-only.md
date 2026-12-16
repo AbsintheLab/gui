@@ -16,7 +16,9 @@ Chamada Go→C (internal/gocall, amd64, `go test -bench . -benchmem ./internal/g
 
 Limites do PoC: o assembly aqui só soma dois inteiros; um trampolim real para C em .syso soma salto, alinhamento de pilha e frame declarado (poucos ns). Pacote com cgo não pode ter .s, por isso são dois subpacotes (cgobench, asmbench).
 
+Trampolim real (internal/gocall/sysobench, linux/amd64, CGO_ENABLED=0): C freestanding (c/leaf.c, script c/build.sh) compilado para leaf_linux_amd64.syso, linkado pelo linker interno e chamado de assembly Go na pilha da goroutine (frame de 256 B declarado, SP alinhado em 16, R12 guarda o SP). Medido: função add 2,1 ns/chamada; fill de 1024 uint32 = 192 ns (~0,19 ns/elemento), 0 alocações. Funciona também com cgo ligado. Limite: o C folha usa só a pilha declarada no TEXT; C que chama o SO precisa de runtime.cgocall/pilha do sistema (não testado).
+
 ## Próximos passos
-1. Trampolim real: C freestanding compilado para .syso chamado do assembly, com CGO_ENABLED=0.
+1. Trampolim pela pilha do sistema (runtime.cgocall via linkname) para C que chama o SO; .syso windows/amd64 e arm64.
 2. Protótipo de fila plana de eventos (substitui guiInvoke/guiKey/guiMouse).
 3. Windows em Go puro (janela vazia com SyscallN) e medir RSS.

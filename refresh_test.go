@@ -1,6 +1,10 @@
 package gui
 
-import "testing"
+import (
+	"math"
+	"strconv"
+	"testing"
+)
 
 func TestRefreshAfterBatch(t *testing.T) {
 	l := newLoop()
@@ -63,5 +67,16 @@ func BenchmarkRefreshChanged(b *testing.B) {
 			counts[i]++
 		}
 		l.refresh()
+	}
+}
+
+func TestWatchNaNStable(t *testing.T) {
+	v := math.NaN()
+	read := watch(&v, func(f float64) string { return strconv.FormatFloat(f, 'g', -1, 64) })
+	if _, ch := read(); !ch {
+		t.Fatal("first read must report a change")
+	}
+	if _, ch := read(); ch {
+		t.Fatal("NaN must not report a change every read")
 	}
 }

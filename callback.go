@@ -197,7 +197,7 @@ func resetKeys() {
 func keyLocked(name string) *keyState {
 	k := keys.state[name]
 	if k == nil {
-		k = &keyState{held: map[time.Duration]uint64{}}
+		k = &keyState{}
 		keys.state[name] = k
 	}
 	return k
@@ -292,6 +292,9 @@ func (k Key) Hold(d time.Duration) bool {
 	s := keyLocked(k.name)
 	if !s.down || time.Since(s.since) < d || s.held[d] == s.presses {
 		return false
+	}
+	if s.held == nil {
+		s.held = map[time.Duration]uint64{}
 	}
 	s.held[d] = s.presses
 	return true
