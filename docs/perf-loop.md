@@ -781,3 +781,23 @@ Próximos passos:
 5. Lista suja no refresh (10 mil nós = 3% ocioso); coalescer entrada em C.
 6. Validar Style/Every/SetFPS; erro de Style com o elemento.
 7. go-only: ring C→Go ligado ao evq, C bloqueante sem cgo, Windows em Go puro.
+
+## 2026-12-17 14:22 UTC (execução 37)
+
+Mudou:
+- Camera.Position/LookAt/Fov e Instance.Place não atravessam mais o cgo (nem g_idle_add) quando o valor não mudou. Teste em internal/scene/skip_test.go. Não medido em GPU; só testes.
+- go-only sem avanço nesta execução.
+
+Verificação: gofmt, go vet, go build, go test no Linux e cross-compile Windows (mingw) passando. Windows não executado.
+
+Relatório do Testador (xvfb + xdotool, 4 projetos): build frio 50 s, cache 0,6 s; binário 4,84-4,90 MB; RSS 78-80 MB; CPU ociosa ~0 sem OnFrame. Sem crash. Bugs: Tab/Enter/Ctrl+A em Input não fazem nada; Tab com Input focado não chega ao OnFrame; Key("shift") ignora Shift_R; Input sem Style é invisível (17 px); Button+Text colam sem espaço; Navigate não aceita query, history sem limite nem Replace; nome de tecla inválido ("kp_enter") causa panic a cada quadro até desativar o callback, sem lista de aliases.
+
+Relatório do Analista (só leitura): faltam Image, Checkbox/Slider/Progress, estilo de texto (FontSize/Bold/Align), Active/Focus, flex/absolute, acessibilidade, diálogos/clipboard/DnD. Inconsistências: PaddingDown/MarginDown vs Bottom, Hover por ponteiro (0 = indefinido), nomes de AsyncFunc, Key(string) sem constantes, SetSize sem lock em Vulkans/WebViews. Custos: Vulkans.Apply O(n²), Style.toC sem cache por elemento, history sem limite. Nada disso corrigido.
+
+Próximos passos:
+1. Constantes Key* e aliases (Enter/KP_Enter, Shift L/R); renomear PaddingDown/MarginDown (alias).
+2. OnKey; Size/OnResize; Start() error; vulkan.Available().
+3. Input: Enter/Tab, OnSubmit, Focus(); estilo padrão visível.
+4. Clip + scroll em Div; Style de texto; doc de thread-safety.
+5. Style.Compile; limite de history e Replace; Vulkans.Apply sem O(n²).
+6. go-only: ring C→Go ligado ao evq, C bloqueante sem cgo, Windows em Go puro.

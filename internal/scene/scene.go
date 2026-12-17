@@ -44,29 +44,40 @@ func NewCamera() *Camera {
 // Position places the camera. Without it the camera frames all models automatically.
 func (c *Camera) Position(x, y, z float32) *Camera {
 	c.mu.Lock()
-	c.position = [3]float32{x, y, z}
+	pos := [3]float32{x, y, z}
+	same := c.hasPosition && c.position == pos
+	c.position = pos
 	c.hasPosition = true
 	c.mu.Unlock()
-	c.changed()
+	if !same {
+		c.changed()
+	}
 	return c
 }
 
 // LookAt points the camera. Without it the camera looks at the center of the models.
 func (c *Camera) LookAt(x, y, z float32) *Camera {
 	c.mu.Lock()
-	c.target = [3]float32{x, y, z}
+	t := [3]float32{x, y, z}
+	same := c.hasTarget && c.target == t
+	c.target = t
 	c.hasTarget = true
 	c.mu.Unlock()
-	c.changed()
+	if !same {
+		c.changed()
+	}
 	return c
 }
 
 // Fov sets the vertical field of view in degrees (default 45).
 func (c *Camera) Fov(degrees float32) *Camera {
 	c.mu.Lock()
+	same := c.fov == degrees
 	c.fov = degrees
 	c.mu.Unlock()
-	c.changed()
+	if !same {
+		c.changed()
+	}
 	return c
 }
 

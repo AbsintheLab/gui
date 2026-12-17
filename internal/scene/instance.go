@@ -37,7 +37,12 @@ func (m *Model) Place(x, y, z float32) *Instance {
 // Place moves the instance to x, y, z.
 func (i *Instance) Place(x, y, z float32) *Instance {
 	i.mu.Lock()
-	i.position = [3]float32{x, y, z}
+	pos := [3]float32{x, y, z}
+	if i.position == pos {
+		i.mu.Unlock()
+		return i
+	}
+	i.position = pos
 	i.sendLocked(C.INSTANCE_PLACE)
 	return i
 }
