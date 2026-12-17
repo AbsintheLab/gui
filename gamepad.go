@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"math"
 	"slices"
-	"strings"
 	"sync"
 )
 
@@ -148,7 +147,7 @@ func (g Gamepad) Connected() bool {
 // buttons), "back", "start", "ls", "rs" (stick clicks), "up", "down", "left" or "right" (d-pad).
 // It panics on any other name.
 func (g Gamepad) Key(name string) Key {
-	b := slices.Index(padButtons[:], strings.ToLower(name))
+	b := slices.Index(padButtons[:], lowerKey(name))
 	if b < 0 {
 		panic(fmt.Sprintf("gui: Gamepad.Key: o botão %q não existe", name))
 	}

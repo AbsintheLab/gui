@@ -571,3 +571,24 @@ Próximos passos:
 5. OnFrame pelo frame clock do GTK; ligar mouse/input/web ao evq; guiInvoke sem chan por tick.
 6. Eval com retorno; vulkan.Available(); Seek/Position/OnEnd no áudio.
 7. go-only: ring C→Go ligado ao evq, C bloqueante sem cgo, Windows em Go puro.
+
+## 2026-12-17 04:22 UTC (execução 27)
+
+Mudou:
+- Gamepad.Key usa lowerKey (sem ToLower): "A" 0 alocações, 4,9 ns/op (BenchmarkGamepadKey). Não havia Sprintf no caminho de Key; só o panic de erro usa.
+- go-only sem avanço nesta execução.
+
+Verificação: gofmt, go vet, go build, go test no Linux e cross-compile Windows (mingw) passando. Windows não executado.
+
+Relatório do Testador (xvfb, 4 projetos): build frio ~48 s, cache 0,07-0,6 s; binário 4,8-4,9 MB; RSS 78-83 MB, 128 MB com 20 mil Divs+Text (Navigate para 2 mil, devolução de memória não medida); CPU ociosa 0 ticks sem OnFrame, ~1,7% com OnFrame+Key+Gamepad, ~3% com 2 mil itens e OnFrame vazio. Bugs abertos: panic em OnFrame loga a cada quadro (299 em 5 s) e Key("comma") dá panic; nomes de tecla sem doc; audio.Load com arquivo inexistente abre o dispositivo e despeja ~40 linhas de ALSA (README diz que devolve erro sem placa, mas devolve nil); SetVolume(150) faz clamp silencioso; Navigate inexistente só loga. Falta modo headless/injeção de eventos para testar digitação. Sem crash.
+
+Relatório do Analista: sem Bind[T] genérico; sem Append/Remove/Clear nem lista virtualizada; sem layout customizado; erros viram panic/log. Data race: refresh lê Buttons.Text sem lock (callback.go:173) enquanto Inputs usa in.mu; Texts/Buttons.SetText sem lock. Custos: Bind default com fmt.Sprint por refresh (facade.go:640); clean com 2 passadas (callback.go:151); engine_set_texts com malloc+g_idle_add por lote (linux_daemon.c:704); engine_set_root bloqueia com pthread_cond_wait (linux_daemon.c:724); mounter com C.CString + closure de free por string (provider.go:267-293), ~10 mil alocações para 5000 nós, explica ~6 KB por Text. Corrigido: só Gamepad.Key.
+
+Próximos passos:
+1. Arena de strings no mounter (1 free) e lock/atomic uniforme em Texts/Buttons.SetText (race).
+2. Log único e desligar callback com panic em OnFrame; validar Key na criação; doc dos nomes (comma etc.).
+3. Bind[T] genérico; clean em uma passada; engine_set_texts com buffer reutilizável.
+4. Audio.Load sem abrir dispositivo para arquivo inexistente; corrigir README.
+5. Clip + scroll em Div; Wrap/WhiteSpace; foco por Tab, Focus(), OnSubmit.
+6. Close/Minimize/Maximize/Do encadeáveis; Start() error; gate de plataforma.
+7. go-only: ring C→Go ligado ao evq, C bloqueante sem cgo, Windows em Go puro.
