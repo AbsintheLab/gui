@@ -863,3 +863,23 @@ Próximos passos:
 4. Lista suja no refresh (20000 itens = 8% de CPU ociosa); reciclar ids de callback; zerar page/history no fim do Start.
 5. OnKey; Size/OnResize; Start() error; vulkan.Available(); validar Every/SetVolume; docs de Async/thread-safety.
 6. go-only: ring C→Go ligado ao evq, C bloqueante sem cgo, Windows em Go puro.
+
+## 2026-12-17 18:22 UTC (execução 41)
+
+Mudou:
+- audio: ma_engine_init com noAutoStart; o dispositivo só é iniciado (ma_engine_start) no primeiro Play/Resume. Antes o callback de áudio rodava ocioso desde o Load. O Load ainda abre o dispositivo (ALSA); não adiado, exigiria engine noDevice. Só testes e build; sem áudio audível medido.
+- go-only sem avanço nesta execução.
+
+Verificação: gofmt, go vet, go build, go test no Linux e cross-compile Windows (mingw) passando. Windows não executado.
+
+Relatório do Testador (xvfb + xdotool, 4 projetos): build frio 60 s, cache 0,7 s; binário 4,82-4,88 MB (4,51 só áudio); RSS 79-83 MB; CPU ociosa 0; 2000 Texts + OnFrame 60 Hz + 1 Bind = ~8% (3,5 ticks por 1000 Texts). Confirmado: Load inválido volta em µs sem ruído; ruído ALSA só no primeiro Play. Bugs/atritos: Navigate/Back assíncronos sem retorno, history e fila sem limite; Async com Sleep trava OnFrame e coalesce OnChange; janela abre centralizada sem SetPosition; Div com Height fixo vaza; SetVolume fora da faixa sem aviso. Docs faltando: Navigate assíncrono, Async na thread da UI, Every(0), posição da janela.
+
+Relatório do Analista (só leitura, não aplicado): engine_set_text morto no Linux; ui_set_input move o caret para o fim a cada SetValue; Hover *Styles compartilhado entre elementos; guiKey com HasPrefix("pad") por entrada no mapa (separar teclas e pads); Styles mistura tipos (ZIndex int); sem Forward/Replace; Window com três políticas pré-Start; faltam handle por elemento, Clipboard assíncrono, :focus/:disabled. Expansões: Input OnSubmit/Focus/Ctrl+A; clip+scroll em Div; texto no Style; janela viva (Size/OnResize/OnClose/OnKey); OnFrame pelo frame clock do GTK.
+
+Próximos passos:
+1. Input: Enter/Tab, OnSubmit, Focus(), Ctrl+A/C/X; caret preservado em SetValue.
+2. Clip + scroll em Div; estilo de texto (FontSize/Bold/Align).
+3. Podar v.objects removidos; Light sem duplicata; remover engine_set_text morto.
+4. Lista suja no refresh; separar teclas e pads em guiKey; reciclar ids de callback.
+5. OnKey; Size/OnResize; Start() error; vulkan.Available(); docs de Navigate/Async/Every.
+6. go-only: ring C→Go ligado ao evq, C bloqueante sem cgo, Windows em Go puro.

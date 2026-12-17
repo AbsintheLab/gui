@@ -14,11 +14,14 @@ static size_t      audio_sounds_len;
 static ma_spinlock audio_start_lock;
 static const char *audio_start_err;
 static float audio_master = 1.0f;
+static bool  audio_running;
 
 static const char *audio_start(void) {
     ma_spinlock_lock(&audio_start_lock);
     if (!audio_started && !audio_start_err) {
-        ma_result r = ma_engine_init(NULL, &audio_engine);
+        ma_engine_config cfg = ma_engine_config_init();
+        cfg.noAutoStart = MA_TRUE;
+        ma_result r = ma_engine_init(&cfg, &audio_engine);
         if (r == MA_SUCCESS) {
             audio_started = true;
             ma_engine_set_volume(&audio_engine, audio_master);
@@ -145,6 +148,7 @@ void audio_command(uint64_t id, int32_t op, float value) {
         return;
     }
     ma_sound *closed = NULL;
+    bool start = false;
     ma_spinlock_lock(&audio_lock);
     ma_sound *s = id < audio_sounds_len ? audio_sounds[id] : NULL;
     if (s) {
@@ -152,9 +156,11 @@ void audio_command(uint64_t id, int32_t op, float value) {
         case AUDIO_PLAY:
             ma_sound_seek_to_pcm_frame(s, 0);
             ma_sound_start(s);
+            start = !audio_running;
             break;
         case AUDIO_RESUME:
             ma_sound_start(s);
+            start = !audio_running;
             break;
         case AUDIO_PAUSE:
             ma_sound_stop(s);
@@ -175,7 +181,13 @@ void audio_command(uint64_t id, int32_t op, float value) {
             break;
         }
     }
+    if (start) {
+        audio_running = true;
+    }
     ma_spinlock_unlock(&audio_lock);
+    if (start) {
+        ma_engine_start(&audio_engine);
+    }
     if (closed) {
         ma_sound_uninit(closed);
         free(closed);
