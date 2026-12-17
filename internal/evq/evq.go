@@ -1,6 +1,9 @@
 package evq
 
-import "encoding/binary"
+import (
+	"encoding/binary"
+	"math"
+)
 
 const (
 	KindKey = iota + 1
@@ -15,8 +18,8 @@ type Queue struct {
 func (q *Queue) Push(kind uint32, id uint64, a, b float32) {
 	q.buf = binary.NativeEndian.AppendUint32(q.buf, kind)
 	q.buf = binary.NativeEndian.AppendUint64(q.buf, id)
-	q.buf = binary.NativeEndian.AppendUint32(q.buf, uint32(a))
-	q.buf = binary.NativeEndian.AppendUint32(q.buf, uint32(b))
+	q.buf = binary.NativeEndian.AppendUint32(q.buf, math.Float32bits(a))
+	q.buf = binary.NativeEndian.AppendUint32(q.buf, math.Float32bits(b))
 }
 
 const recordSize = 20

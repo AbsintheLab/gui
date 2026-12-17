@@ -1,6 +1,9 @@
 package evq
 
-import "testing"
+import (
+	"math"
+	"testing"
+)
 
 func TestRoundTrip(t *testing.T) {
 	var q Queue
@@ -24,4 +27,14 @@ func BenchmarkPushDrain(b *testing.B) {
 		q.Drain(fn)
 	}
 	b.ReportMetric(float64(b.Elapsed().Nanoseconds())/float64(b.N)/64, "ns/event")
+}
+
+func TestNegativeFraction(t *testing.T) {
+	var q Queue
+	q.Push(KindMouse, 1, -2.5, 0.25)
+	q.Drain(func(k uint32, id uint64, a, b uint32) {
+		if math.Float32frombits(a) != -2.5 || math.Float32frombits(b) != 0.25 {
+			t.Fatalf("a=%v b=%v", math.Float32frombits(a), math.Float32frombits(b))
+		}
+	})
 }

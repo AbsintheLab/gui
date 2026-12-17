@@ -675,3 +675,24 @@ Próximos passos:
 4. Clip + scroll em Div; Enabled; Stop/context em Async.
 5. Hit-test só em nós interativos; ui_set_text sem relayout total.
 6. go-only: ring C→Go ligado ao evq, C bloqueante sem cgo, Windows em Go puro.
+
+## 2026-12-17 09:22 UTC (execução 32)
+
+Mudou:
+- audio_start protegido por spinlock, com o erro da primeira tentativa memorizado (antes: bool sem lock, dois audio.Load concorrentes podiam chamar ma_engine_init duas vezes e, sem placa de som, cada Load repetia o ruído ALSA). Não medido em execução; só leitura de código.
+- evq.Push guarda float32 por bits (math.Float32bits) em vez de converter para uint32 (perdia fração e negativos). Teste TestNegativeFraction.
+- go-only sem avanço nesta execução.
+
+Verificação: gofmt, go vet, go build, go test no Linux e cross-compile Windows (mingw) passando. Windows não executado.
+
+Relatório do Testador (xvfb + injetor XTest próprio, 4 projetos): build frio 54 s, cache 0,6 s; binário 4,83-4,90 MB; RSS 78-79 MB, 89-120 MB com 3 páginas de ~6000 nós (plateau, sem vazamento); CPU ociosa 0; SetFPS(60) com 2 Binds por quadro ~4%; Async.Every(100ms) ~1,2%; montar ou voltar 6000 nós ~30 ms. Sem crash. Atritos: Input/Button ficam inline e MarginTop em Button inline é ignorado, sem doc; Page recebe *Container e Div devolve *Containers; Navigate sem limite de histórico nem Replace; sem OnSubmit/Focus; Async sem Stop; Bind float64 cru. Não coberto: -race, WebView, Vulkan, áudio.
+
+Relatório do Analista (só leitura): Async/Page depois do Start são race e não surtem efeito; Gamepad.Connected ignora foco; Sound sem estado fechado nem finalizador; cada engine_key faz 1 cgo + lock mesmo sem consulta; movimento do mouse e eixo do gamepad 1 cgo por evento sem coalescer; Key.Hold aloca map por tecla; Load de áudio decodifica síncrono; Input só trata Ctrl+V; estilos sem distinção 0 vs indefinido; Navigate sem parâmetros; quatro políticas de erro. Corrigido: só os dois itens acima.
+
+Próximos passos:
+1. Coalescer teclado/mouse/gamepad em C, 1 snapshot por quadro; filtrar auto-repeat em C.
+2. Lista suja no refresh; índice de views Vulkan.
+3. Sound/Instance: estado fechado, Close idempotente, comandos antes do Start; Async/Page em runtime com lock e Stop.
+4. Input: Enter/Tab, OnSubmit, Focus(), seleção e Ctrl+C/X/A; doc do layout inline/block.
+5. Clip + scroll em Div; Enabled; limite de history e Replace.
+6. go-only: ring C→Go ligado ao evq (agora com floats corretos), C bloqueante sem cgo, Windows em Go puro.

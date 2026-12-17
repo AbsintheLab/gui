@@ -11,16 +11,22 @@ static ma_spinlock audio_lock;
 static ma_sound  **audio_sounds;
 static size_t      audio_sounds_len;
 
+static ma_spinlock audio_start_lock;
+static const char *audio_start_err;
+
 static const char *audio_start(void) {
-    if (audio_started) {
-        return NULL;
+    ma_spinlock_lock(&audio_start_lock);
+    if (!audio_started && !audio_start_err) {
+        ma_result r = ma_engine_init(NULL, &audio_engine);
+        if (r == MA_SUCCESS) {
+            audio_started = true;
+        } else {
+            audio_start_err = ma_result_description(r);
+        }
     }
-    ma_result r = ma_engine_init(NULL, &audio_engine);
-    if (r != MA_SUCCESS) {
-        return ma_result_description(r);
-    }
-    audio_started = true;
-    return NULL;
+    const char *err = audio_start_err;
+    ma_spinlock_unlock(&audio_start_lock);
+    return err;
 }
 
 static bool audio_store(uint64_t id, ma_sound *s) {
