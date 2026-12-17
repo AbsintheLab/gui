@@ -23,6 +23,8 @@ typedef struct {
     int          hat_x, hat_y;
     uint32_t     buttons; // without the d-pad hat and the analog triggers
     GamepadState state;
+    struct input_absinfo range[ABS_CNT];
+    bool         range_ok[ABS_CNT];
 } Pad;
 
 static Pad       gamepads[GUI_GAMEPADS];
@@ -59,12 +61,21 @@ static uint32_t gamepad_button(int code) {
 }
 
 // Scales a raw axis to 0..1 by the range the device declares.
-static float gamepad_scale(int fd, int code, int value) {
-    struct input_absinfo info;
-    if (ioctl(fd, EVIOCGABS(code), &info) < 0 || info.maximum <= info.minimum) {
+static float gamepad_scale(Pad *p, int code, int value) {
+    if (code < 0 || code >= ABS_CNT) {
         return 0;
     }
-    return (float)(value - info.minimum) / (float)(info.maximum - info.minimum);
+    if (!p->range_ok[code]) {
+        if (ioctl(p->fd, EVIOCGABS(code), &p->range[code]) < 0) {
+            return 0;
+        }
+        p->range_ok[code] = true;
+    }
+    const struct input_absinfo *info = &p->range[code];
+    if (info->maximum <= info->minimum) {
+        return 0;
+    }
+    return (float)(value - info->minimum) / (float)(info->maximum - info->minimum);
 }
 
 static void gamepad_abs(Pad *p, int code, int value) {
@@ -72,27 +83,27 @@ static void gamepad_abs(Pad *p, int code, int value) {
     switch (code) {
     case ABS_HAT0X: p->hat_x = value; return;
     case ABS_HAT0Y: p->hat_y = value; return;
-    case ABS_X:     s->lx = gamepad_scale(p->fd, code, value) * 2 - 1; return;
-    case ABS_Y:     s->ly = gamepad_scale(p->fd, code, value) * 2 - 1; return;
-    case ABS_RX:    s->rx = gamepad_scale(p->fd, code, value) * 2 - 1; return;
-    case ABS_RY:    s->ry = gamepad_scale(p->fd, code, value) * 2 - 1; return;
+    case ABS_X:     s->lx = gamepad_scale(p, code, value) * 2 - 1; return;
+    case ABS_Y:     s->ly = gamepad_scale(p, code, value) * 2 - 1; return;
+    case ABS_RX:    s->rx = gamepad_scale(p, code, value) * 2 - 1; return;
+    case ABS_RY:    s->ry = gamepad_scale(p, code, value) * 2 - 1; return;
     case ABS_Z:
         if (p->has_right) {
-            s->lt = gamepad_scale(p->fd, code, value);
+            s->lt = gamepad_scale(p, code, value);
         } else {
-            s->rx = gamepad_scale(p->fd, code, value) * 2 - 1;
+            s->rx = gamepad_scale(p, code, value) * 2 - 1;
         }
         return;
     case ABS_RZ:
         if (p->has_right) {
-            s->rt = gamepad_scale(p->fd, code, value);
+            s->rt = gamepad_scale(p, code, value);
         } else {
-            s->ry = gamepad_scale(p->fd, code, value) * 2 - 1;
+            s->ry = gamepad_scale(p, code, value) * 2 - 1;
         }
         return;
     // Xbox controllers over Bluetooth report the triggers as pedals.
-    case ABS_BRAKE: s->lt = gamepad_scale(p->fd, code, value); return;
-    case ABS_GAS:   s->rt = gamepad_scale(p->fd, code, value); return;
+    case ABS_BRAKE: s->lt = gamepad_scale(p, code, value); return;
+    case ABS_GAS:   s->rt = gamepad_scale(p, code, value); return;
     }
 }
 
@@ -311,6 +322,7 @@ static void *gamepad_main(void *arg) {
 }
 
 static void gamepad_start(void) {
+    memset(gamepad_last, 0, sizeof gamepad_last);
     gamepad_quit = eventfd(0, EFD_CLOEXEC);
     if (gamepad_quit >= 0) {
         gamepad_running = pthread_create(&gamepad_thread, NULL, gamepad_main, NULL) == 0;

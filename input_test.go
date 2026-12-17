@@ -7,7 +7,7 @@ func TestKeyNames(t *testing.T) {
 	for _, name := range []string{"w", "W", "1", ",", "ç", "space", "F1", "f12", "delete", "pageup", "mouseleft"} {
 		app.Key(name)
 	}
-	for _, name := range []string{"", " ", "spcae", "f13", "control", "\n"} {
+	for _, name := range []string{"", " ", "spcae", "f13", "foo", "\n"} {
 		func() {
 			defer func() {
 				if recover() == nil {

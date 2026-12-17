@@ -821,3 +821,24 @@ Próximos passos:
 4. Mutex no lugar do spinlock de áudio; lista suja no refresh; limite de history e Replace.
 5. Borda/raio no estilo do App; validar Style/Every/SetFPS; docs de thread-safety, Page/Navigate/Async.
 6. go-only: ring C→Go ligado ao evq, C bloqueante sem cgo, Windows em Go puro.
+
+## 2026-12-17 16:22 UTC (execução 39)
+
+Mudou:
+- Key aceita aliases (return, esc, control, comma, kp_enter, lshift/rshift, del, win...); antes davam panic. Teste em alias_test.go; lshift e rshift continuam compartilhando o estado "shift".
+- Gamepad Linux: a faixa de cada eixo é lida uma vez por pad (antes um ioctl EVIOCGABS por evento de eixo) e gamepad_last é zerado a cada Start. Só compila e passa nos testes; sem controle real não foi medido.
+- go-only sem avanço nesta execução.
+
+Verificação: gofmt, go vet, go build, go test no Linux e cross-compile Windows (mingw) passando. Windows não executado.
+
+Relatório do Testador (xvfb + xdotool, 5 projetos): build frio 60 s, cache 0,7 s; binário 4,80-4,88 MB; RSS 77 MB (81 com áudio, 88 com 5000 Buttons); CPU ociosa 0. Digitação com acento, Page/Navigate/Back e janela sem barra ok. Bugs: audio.Load teria aberto o dispositivo (~40 linhas ALSA no stderr; contradiz README, não investigado); Input focado engole F1-F12 além de Enter/Tab; Div sem clip/scroll; Display "block" não empilha; estilo do App ignora borda/raio; SetValue não dispara OnChange; Shift_L e nomes X11 dão panic; Page usa *Container e Div devolve *Containers. Suspeita não confirmada: maiúscula acentuada minúscula via xdotool.
+
+Relatório do Analista (só leitura): SetText/SetValue fora do loop não atualizam a tela até o próximo evento (patch A não aplicado); tabela de callbacks nunca recicla ids (panic em 16M); SetFPS enorme dá panic no NewTicker; segundo Start reabre a última página e mantém history; Light/Sound/doc; falta Value[T], flex, widgets, diálogos, clipboard. Aplicados só os patches B e C do gamepad.
+
+Próximos passos:
+1. Wake do loop em SetText/SetValue (patch A); reciclar ids de callback; validar SetFPS; zerar page/history no fim do Start.
+2. Investigar audio.Load abrindo o dispositivo.
+3. OnKey; Size/OnResize; Start() error; vulkan.Available(); F1-F12 com Input focado.
+4. Clip + scroll em Div; Input Enter/Tab, OnSubmit, Focus().
+5. Mutex no lugar do spinlock de áudio; lista suja no refresh; limite de history e Replace.
+6. go-only: ring C→Go ligado ao evq, C bloqueante sem cgo, Windows em Go puro.

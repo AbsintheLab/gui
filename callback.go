@@ -314,6 +314,7 @@ func setKeyLocked(name string, down bool) {
 // "ctrl", "alt", "enter", "escape", "tab", "backspace", "delete", "insert", "home", "end",
 // "pageup", "pagedown", "up", "down", "left", "right", "capslock", "numlock", "scrolllock",
 // "super", "menu", "print", "pause", "f1" to "f12".
+// Aliases such as "return", "esc", "control", "comma" and "kp_enter" are accepted.
 // Typing into a focused Input does not count, and every key is released when the window loses focus.
 type Key struct {
 	name string
@@ -322,6 +323,9 @@ type Key struct {
 // Key panics on a name that no key has.
 func (a *App) Key(name string) Key {
 	key := lowerKey(name)
+	if a, ok := keyAliases[key]; ok {
+		key = a
+	}
 	if !validKey(key) {
 		panic(fmt.Sprintf("gui: Key: a tecla %q não existe", name))
 	}
@@ -344,6 +348,16 @@ var namedKeys = []string{
 	"f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8", "f9", "f10", "f11", "f12",
 	"capslock", "numlock", "scrolllock", "super", "menu", "print", "pause",
 	"mouseleft", "mouseright", "mousemiddle",
+}
+
+var keyAliases = map[string]string{
+	"return": "enter", "esc": "escape", "control": "ctrl", "del": "delete", "ins": "insert",
+	"pgup": "pageup", "pgdn": "pagedown", "pgdown": "pagedown", "spacebar": "space", "ret": "enter",
+	"win": "super", "windows": "super", "cmd": "super", "meta": "super", "option": "alt",
+	"comma": ",", "period": ".", "dot": ".", "minus": "-", "plus": "+", "equals": "=", "slash": "/",
+	"backslash": "\\", "semicolon": ";", "quote": "'", "backtick": "`", "grave": "`",
+	"lshift": "shift", "rshift": "shift", "lctrl": "ctrl", "rctrl": "ctrl", "lalt": "alt", "ralt": "alt",
+	"kp_enter": "enter", "kpenter": "enter", "caps": "capslock", "printscreen": "print",
 }
 
 func validKey(name string) bool {
