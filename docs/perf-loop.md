@@ -508,3 +508,24 @@ Próximos passos:
 5. Clip + scroll em Div; flex; Scale/OnScale e FontSize.
 6. vulkan.Available(), Eval com retorno.
 7. go-only: ring C→Go ligado ao evq, C bloqueante sem cgo, Windows em Go puro.
+
+## 2026-12-17 01:22 UTC (execução 24)
+
+Mudou:
+- Key("W") sem alocação (lowerKey, letra ASCII maiúscula vira fatia de constante): 34 ns/1 alocação → 7,9 ns/0 alocações (BenchmarkKeyLookup).
+- Medido: refresh sem mudança custa ~4 ns por Text e 0 alocações (1000 Texts = 4,1 µs); com mudança ~41 µs e ~1 alocação por Text. O custo de ~4,6% de CPU com OnFrame a 60 Hz não vem do refresh; vem do ticker, do post e das travessias cgo. Dirty por Bind não compensa pelo refresh; o ganho está em OnFrame pelo frame clock.
+- go-only sem avanço nesta execução.
+
+Verificação: ver commit; Windows não executado.
+
+Relatório do Testador (xvfb, 4 projetos): build frio 61 s, cache 0,65 s; binário 4,9 MB; RSS 79-84 MB; CPU ociosa 0 ticks. Bugs abertos: panic em OnFrame vira log com stack a cada quadro (600 em 5 s); Key("comma") panic e nomes de teclas sem doc; Text com Width fixo corta sem quebrar (falta Wrap); números absurdos no Style somem com elementos em silêncio; Bind com goroutine externa dá data race (usar Do, sem doc). 200 trocas de janela via Do sem crash.
+
+Relatório do Analista: IME existe no Linux (falta preedit, seleção, Ctrl+C/A/X, senha, OnSubmit, Focus); Styles são strings sem constantes; Navigate descarta elementos antigos (Bind/SetText viram no-op); refresh varre texts, buttons e inputs a cada lote; guiInputChanged copia string mesmo sem fn; unity build de C explica o build frio de 50-80 s; SetFPS promete frame clock mas usa Ticker; Minimize/Maximize antes do Start são descartados. Nada corrigido além do Key.
+
+Próximos passos:
+1. Log único e desligar callback que dá panic em OnFrame; nomes de tecla completos (comma etc.) e doc.
+2. Wrap/WhiteSpace no Styles; validar números de Style.
+3. OnFrame pelo frame clock do GTK; guiInputChanged sem cópia sem fn.
+4. Clip + scroll em Div; Append/Clear/Remove; Input.OnChange+Navigate sem perder foco.
+5. Dividir o unity build C para reduzir o build frio.
+6. go-only: ring C→Go ligado ao evq, C bloqueante sem cgo, Windows em Go puro.

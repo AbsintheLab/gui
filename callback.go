@@ -287,11 +287,21 @@ type Key struct {
 
 // Key panics on a name that no key has.
 func (a *App) Key(name string) Key {
-	key := strings.ToLower(name)
+	key := lowerKey(name)
 	if !validKey(key) {
 		panic(fmt.Sprintf("gui: Key: a tecla %q não existe", name))
 	}
 	return Key{key}
+}
+
+const lowerLetters = "abcdefghijklmnopqrstuvwxyz"
+
+func lowerKey(name string) string {
+	if len(name) == 1 && name[0] >= 'A' && name[0] <= 'Z' {
+		i := name[0] - 'A'
+		return lowerLetters[i : i+1]
+	}
+	return strings.ToLower(name)
 }
 
 var namedKeys = []string{
