@@ -801,3 +801,23 @@ Próximos passos:
 4. Clip + scroll em Div; Style de texto; doc de thread-safety.
 5. Style.Compile; limite de history e Replace; Vulkans.Apply sem O(n²).
 6. go-only: ring C→Go ligado ao evq, C bloqueante sem cgo, Windows em Go puro.
+
+## 2026-12-17 15:22 UTC (execução 38)
+
+Mudou:
+- Instance.Place/PlayAnimation/Remove e Camera.Position/LookAt/Fov agora enviam ao motor com o lock do objeto seguro (antes soltavam o lock antes do envio, e com o skip da execução 37 duas chamadas concorrentes podiam deixar o motor e o estado Go divergentes para sempre). O hook só faz cgo curto; sem inversão de lock com Mount.
+- go-only sem avanço nesta execução.
+
+Verificação: gofmt, go vet, go build, go test (e -race em internal/) no Linux e cross-compile Windows (mingw) passando. Windows não executado.
+
+Relatório do Testador (xvfb, 4 projetos): build frio 50 s, cache 0,6 s; binário 4,83 MB (5,53 com vulkan+audio); RSS 78-80 MB; CPU ociosa 0-3 ticks. Sem crash. Bugs: Div com Height fixo vaza sem clip/scroll; Tab não muda foco e Enter/Tab em Input não geram Key.Click/OnSubmit; Key panica para aliases comuns (return, esc, kp_enter, comma, Control); estilo do App ignora borda e raio; SetMin/MaxWidth conflitantes sobrepõem em silêncio; Every(0) roda uma vez; Vulkan sem GPU só avisa no stderr (sem API de disponibilidade); Navigate inexistente só loga. Docs faltando: aliases de tecla, overflow, precedência de SetMin/Max, Page/Navigate/Async.
+
+Relatório do Analista (só leitura): corrigida a race de ordem de envio (acima). Ficaram: Light não é viva (sem engine_set_light, o mutex engana); Vulkans.Apply é síncrono, O(n²) e remonta a cena toda; Camera.Set/Instance.Set atômicos para reduzir cgo; SetSize de Vulkans/WebViews sem lock e sem efeito vivo; audio_is_playing pega spinlock com I/O; faltam Theme, animações de Style, layouts nomeados, context em Async, Start() error, modo headless.
+
+Próximos passos:
+1. Constantes Key* e aliases; OnKey; Size/OnResize; Start() error; vulkan.Available().
+2. Clip + scroll em Div; Input: Enter/Tab, OnSubmit, Focus().
+3. Light viva ou documentada; Camera.Set; Vulkans.Add incremental.
+4. Mutex no lugar do spinlock de áudio; lista suja no refresh; limite de history e Replace.
+5. Borda/raio no estilo do App; validar Style/Every/SetFPS; docs de thread-safety, Page/Navigate/Async.
+6. go-only: ring C→Go ligado ao evq, C bloqueante sem cgo, Windows em Go puro.

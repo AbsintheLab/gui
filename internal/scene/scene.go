@@ -48,10 +48,10 @@ func (c *Camera) Position(x, y, z float32) *Camera {
 	same := c.hasPosition && c.position == pos
 	c.position = pos
 	c.hasPosition = true
-	c.mu.Unlock()
 	if !same {
-		c.changed()
+		c.changedLocked()
 	}
+	c.mu.Unlock()
 	return c
 }
 
@@ -62,10 +62,10 @@ func (c *Camera) LookAt(x, y, z float32) *Camera {
 	same := c.hasTarget && c.target == t
 	c.target = t
 	c.hasTarget = true
-	c.mu.Unlock()
 	if !same {
-		c.changed()
+		c.changedLocked()
 	}
+	c.mu.Unlock()
 	return c
 }
 
@@ -74,16 +74,20 @@ func (c *Camera) Fov(degrees float32) *Camera {
 	c.mu.Lock()
 	same := c.fov == degrees
 	c.fov = degrees
-	c.mu.Unlock()
 	if !same {
-		c.changed()
+		c.changedLocked()
 	}
+	c.mu.Unlock()
 	return c
 }
 
 func (c *Camera) fill(sc *C.SceneCamera) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.fillLocked(sc)
+}
+
+func (c *Camera) fillLocked(sc *C.SceneCamera) {
 	sc.has_position = C.bool(c.hasPosition)
 	sc.has_target = C.bool(c.hasTarget)
 	for i := range 3 {
@@ -93,10 +97,10 @@ func (c *Camera) fill(sc *C.SceneCamera) {
 	sc.fov = C.float(c.fov)
 }
 
-func (c *Camera) changed() {
+func (c *Camera) changedLocked() {
 	if OnCamera != nil {
 		var sc C.SceneCamera
-		c.fill(&sc)
+		c.fillLocked(&sc)
 		OnCamera(c.id, unsafe.Pointer(&sc))
 	}
 }

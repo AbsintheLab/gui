@@ -68,12 +68,11 @@ func (i *Instance) Remove() {
 }
 
 func (i *Instance) sendLocked(op int32) {
-	pos, anim, removed := i.position, i.animation, i.removed
-	i.mu.Unlock()
-	if OnInstance == nil || (removed && op != C.INSTANCE_REMOVE) {
+	defer i.mu.Unlock()
+	if OnInstance == nil || (i.removed && op != C.INSTANCE_REMOVE) {
 		return
 	}
-	OnInstance(i.id, op, pos, anim)
+	OnInstance(i.id, op, i.position, i.animation)
 }
 
 func (*Instance) sceneObject() {}
