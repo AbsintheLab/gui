@@ -13,6 +13,7 @@ static size_t      audio_sounds_len;
 
 static ma_spinlock audio_start_lock;
 static const char *audio_start_err;
+static float audio_master = 1.0f;
 
 static const char *audio_start(void) {
     ma_spinlock_lock(&audio_start_lock);
@@ -20,6 +21,7 @@ static const char *audio_start(void) {
         ma_result r = ma_engine_init(NULL, &audio_engine);
         if (r == MA_SUCCESS) {
             audio_started = true;
+            ma_engine_set_volume(&audio_engine, audio_master);
         } else {
             audio_start_err = ma_result_description(r);
         }
@@ -132,8 +134,13 @@ bool audio_load(uint64_t id, const char *path, size_t path_len, bool stream, con
 
 void audio_command(uint64_t id, int32_t op, float value) {
     if (id == 0) {
-        if (op == AUDIO_VOLUME && audio_start() == NULL) {
-            ma_engine_set_volume(&audio_engine, value);
+        if (op == AUDIO_VOLUME) {
+            ma_spinlock_lock(&audio_start_lock);
+            audio_master = value;
+            if (audio_started) {
+                ma_engine_set_volume(&audio_engine, value);
+            }
+            ma_spinlock_unlock(&audio_start_lock);
         }
         return;
     }

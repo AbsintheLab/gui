@@ -738,3 +738,23 @@ Próximos passos:
 5. Coalescer teclado/mouse/gamepad em C, 1 snapshot por quadro; índice de views Vulkan.
 6. Start() error, vulkan.Available(), docs de Page/Async/thread-safety.
 7. go-only: ring C→Go ligado ao evq, C bloqueante sem cgo, Windows em Go puro.
+
+## 2026-12-17 12:22 UTC (execução 35)
+
+Mudou:
+- audio.SetVolume (master) não abre mais o dispositivo: o volume fica guardado em C (audio_master) e é aplicado quando o engine inicia no primeiro Play. Não medido com placa de som; só leitura de código, testes e vet.
+- go-only sem avanço nesta execução.
+
+Verificação: gofmt, go vet, go build, go test no Linux e cross-compile Windows (mingw) passando. Windows não executado.
+
+Relatório do Testador (xvfb, 4 projetos): build frio 64 s, cache 0,8 s; binário 4,81-5,12 MB; RSS 79-90 MB; CPU ociosa 0. WebView sem WebKitGTK, janela transparente, áudio, Navigate x3000 (~65 µs) e Back x5000 ok. Bugs: Div com Height fixo sem clip/scroll (confirmado); history sem limite nem Replace; Async roda no loop da UI, Sleep dentro dele derruba OnFrame para ~1 fps e não há doc; Texts irmãos colam sem espaço; caminho de audio.Load relativo ao cwd sem doc.
+
+Relatório do Analista (só leitura): caminho de entrada Go↔C saudável. Achados: scroll de touchpad sem fração no Linux (falta GDK_SMOOTH_SCROLL_MASK + gdk_event_get_scroll_deltas em on_scroll); auto-repeat atravessa o cgo; Shift esquerdo/direito e Enter/KP_Enter compartilham nome e soltam juntos; Key/Mouse/Gamepad pegam um mutex por consulta (Mouse.Frame e ponteiro de keyState reduziriam); README errado em audio.Load (diz que erra sem som) e sem aviso de Mouse() antes do Start. Patches propostos: App.OnKey (Go puro), App.Size/OnResize, scroll suave. Nada disso aplicado.
+
+Próximos passos:
+1. Scroll suave no Linux; OnKey; Size/OnResize.
+2. Clip + scroll em Div; doc de Async na thread da UI; Stop/context.
+3. OnFrame pelo frame clock do GTK e pausa sem foco.
+4. Input: Enter/Tab, OnSubmit, Focus(); Ref de elemento, Enabled; limite de history e Replace.
+5. Corrigir README (audio.Load, Mouse antes do Start); coalescer entrada em C; índice de views Vulkan.
+6. go-only: ring C→Go ligado ao evq, C bloqueante sem cgo, Windows em Go puro.
