@@ -550,3 +550,24 @@ Próximos passos:
 5. vulkan.Available(), Eval com retorno, Seek/Position/OnEnd no áudio.
 6. go-only: ring C→Go ligado ao evq, C bloqueante sem cgo, Windows em Go puro.
 7. README: Display, Click consome, Escape/F11, Hover, Async, Navigate, Use.
+
+## 2026-12-17 03:22 UTC (execução 26)
+
+Mudou:
+- frameFunc.tick reaproveita o método-valor f.run (antes alocava um closure de 16 B a cada quadro de OnFrame). BenchmarkFrameTick (frame_test.go): 108,5 ns e 1 alocação → 90,3 ns e 0 alocações.
+- go-only sem avanço nesta execução.
+
+Verificação: gofmt, go vet, go build, go test no Linux e cross-compile Windows (mingw) passando. Windows não executado.
+
+Relatório do Testador (xvfb, 4 projetos): build com cache 0,7-1 s; binário 4,87 MB (4,91 MB com audio); RSS ocioso 78,5-79 MB (83 MB com audio); CPU em 3 s: 0 ticks sem OnFrame, ~1,3% com OnFrame + Mouse().Position + Bind. Sem crash. Achados: Navigate para página inexistente só loga (sem erro); At no passado dispara na hora (sem doc); Async com Sleep trava o loop e atrasa outros Async (conhecido); cursor "grab" inválido dá panic só no Start, sem constantes nem doc; panic de Style não aponta a linha do usuário; SetVolume fora da faixa faz clamp silencioso; ALSA/Jack sem placa de som despejam ~30 linhas no stderr; Start() sem error. Não verificado: alfa, som real, Vulkan/WebView renderizando, scroll.
+
+Relatório do Analista: Vulkan: Instance só tem Place/PlayAnimation (faltam rotação, escala, visibilidade, picking, screenshot); áudio sem Seek/Position/OnEnd/pan/pitch nem carga por bytes; WebView sem Eval com retorno, OnLoad/OnError; gamepad sem rumble nem eventos de conexão. Inconsistências: setters com 4 estilos, Model.Place vs Instance.Place, percentuais sem unidade, PlayAnimation com nome inválido dá panic, Vulkans.Apply vs WebViews.Apply, Bind por reflection. Custos: 1 cgo por Place/Camera/Light/Sound, Playing() por cgo, Gamepad.Key com Sprintf, cópia de string em WebView.command. Corrigido nesta execução: só a alocação por quadro de OnFrame.
+
+Próximos passos:
+1. Instance em lote (SetTransforms, Cam.Set atômico) e Sound.Playing sem cgo.
+2. Gamepad.Key sem Sprintf; Style inválido com erro claro; constantes de cursor.
+3. Clip + scroll em Div; Wrap/WhiteSpace; foco por Tab, Focus(), OnSubmit.
+4. Close/Minimize/Maximize/Do encadeáveis; Start() error; gate de plataforma.
+5. OnFrame pelo frame clock do GTK; ligar mouse/input/web ao evq; guiInvoke sem chan por tick.
+6. Eval com retorno; vulkan.Available(); Seek/Position/OnEnd no áudio.
+7. go-only: ring C→Go ligado ao evq, C bloqueante sem cgo, Windows em Go puro.

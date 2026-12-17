@@ -392,11 +392,15 @@ type frameFunc struct {
 	fn     func(dt float64)
 	queued atomic.Bool
 	last   time.Time // touched only on the loop goroutine
+	post   func()
 }
 
 func (f *frameFunc) tick(l *loop) {
 	if !f.queued.Swap(true) {
-		l.post(f.run)
+		if f.post == nil {
+			f.post = f.run
+		}
+		l.post(f.post)
 	}
 }
 
