@@ -10,7 +10,7 @@
   - Windows: MSYS2 ou MinGW-w64 com `gcc` no PATH (confira com `gcc --version`). Os headers do Vulkan já vêm no repositório. Para usar `Vulkan()`, o driver da placa de vídeo precisa ter Vulkan (`vulkan-1.dll`); sem ele, o elemento fica vazio.
   - Linux: `gcc`, `pkg-config` e GTK 3 (Debian/Ubuntu: `sudo apt install build-essential pkg-config libgtk-3-dev`). Os headers do Vulkan já vêm no repositório. Funciona em X11 e Wayland. O driver Vulkan só é preciso em tempo de execução para usar `Vulkan()`; sem ele, o elemento fica vazio.
 - Para usar `WebView()`, o navegador do sistema precisa existir em tempo de execução (nada a instalar para compilar): no Windows, o WebView2 Runtime (já vem no Windows 11 e no Windows 10 atualizado); no Linux, o WebKitGTK (Debian/Ubuntu: `sudo apt install libwebkit2gtk-4.1-0`). Sem ele, o elemento fica vazio e o motivo aparece no stderr.
-- Para usar o pacote `audio`, só é preciso uma saída de som em tempo de execução (nada a instalar para compilar): no Windows, a do próprio sistema; no Linux, PulseAudio/PipeWire ou ALSA. Sem ela, `audio.Load` devolve um erro.
+- Para usar o pacote `audio`, só é preciso uma saída de som em tempo de execução (nada a instalar para compilar): no Windows, a do próprio sistema; no Linux, PulseAudio/PipeWire ou ALSA. `audio.Load` só valida e decodifica o arquivo (erro se for inválido ou não existir; o caminho é relativo ao diretório atual); a saída de som só é aberta no primeiro `Play`.
 - Plataforma: Windows e Linux abrem janela e mostram `Vulkan()` e `WebView()`. macOS, iOS e Android compilam, mas não exibem nada.
 
 ## Quick start

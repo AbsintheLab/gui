@@ -93,6 +93,7 @@ func (c *Camera) changed() {
 func (*Camera) sceneObject() {}
 
 type Light struct {
+	mu        sync.Mutex
 	position  [3]float32
 	intensity float32
 }
@@ -102,13 +103,17 @@ func NewLight() *Light {
 }
 
 func (l *Light) Position(x, y, z float32) *Light {
+	l.mu.Lock()
 	l.position = [3]float32{x, y, z}
+	l.mu.Unlock()
 	return l
 }
 
 // Intensity is a percentage: 100 is normal brightness, 50 half, 200 double.
 func (l *Light) Intensity(percent float32) *Light {
+	l.mu.Lock()
 	l.intensity = percent
+	l.mu.Unlock()
 	return l
 }
 
@@ -140,10 +145,12 @@ func Mount(dst unsafe.Pointer, objects []Object) (release func()) {
 	if len(lights) > 0 {
 		arr := unsafe.Slice((*C.SceneLight)(C.calloc(C.size_t(len(lights)), C.size_t(unsafe.Sizeof(C.SceneLight{})))), len(lights))
 		for i, l := range lights {
+			l.mu.Lock()
 			for k := range 3 {
 				arr[i].position[k] = C.float(l.position[k])
 			}
 			arr[i].intensity = C.float(l.intensity)
+			l.mu.Unlock()
 		}
 		s.lights, s.lights_len = &arr[0], C.size_t(len(lights))
 	}

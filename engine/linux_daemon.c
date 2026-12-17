@@ -406,6 +406,13 @@ static gboolean on_scroll(GtkWidget *w, GdkEventScroll *e, gpointer data) {
     case GDK_SCROLL_DOWN:  engine_mouse(GUI_MOUSE_SCROLL, 0, 1); break;
     case GDK_SCROLL_LEFT:  engine_mouse(GUI_MOUSE_SCROLL, -1, 0); break;
     case GDK_SCROLL_RIGHT: engine_mouse(GUI_MOUSE_SCROLL, 1, 0); break;
+    case GDK_SCROLL_SMOOTH: {
+        double dx = 0, dy = 0;
+        if (gdk_event_get_scroll_deltas((GdkEvent *)e, &dx, &dy) && (dx != 0 || dy != 0)) {
+            engine_mouse(GUI_MOUSE_SCROLL, dx, dy);
+        }
+        break;
+    }
     default:               return FALSE;
     }
     return TRUE;
@@ -610,7 +617,7 @@ void engine_start(App *app) {
     gtk_widget_set_can_focus(area, TRUE);
     gtk_widget_add_events(area, GDK_BUTTON_PRESS_MASK | GDK_BUTTON_RELEASE_MASK | GDK_POINTER_MOTION_MASK |
                                 GDK_LEAVE_NOTIFY_MASK | GDK_KEY_PRESS_MASK | GDK_KEY_RELEASE_MASK |
-                                GDK_FOCUS_CHANGE_MASK | GDK_SCROLL_MASK);
+                                GDK_FOCUS_CHANGE_MASK | GDK_SCROLL_MASK | GDK_SMOOTH_SCROLL_MASK);
     gtk_container_add(GTK_CONTAINER(window), area);
 
     // An opaque window keeps the theme background, so it must not clear it to the app color.

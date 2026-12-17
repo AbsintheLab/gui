@@ -758,3 +758,26 @@ Próximos passos:
 4. Input: Enter/Tab, OnSubmit, Focus(); Ref de elemento, Enabled; limite de history e Replace.
 5. Corrigir README (audio.Load, Mouse antes do Start); coalescer entrada em C; índice de views Vulkan.
 6. go-only: ring C→Go ligado ao evq, C bloqueante sem cgo, Windows em Go puro.
+
+## 2026-12-17 13:22 UTC (execução 36)
+
+Mudou:
+- Scroll suave no Linux: GDK_SMOOTH_SCROLL_MASK e gdk_event_get_scroll_deltas em on_scroll, entregando a fração do touchpad a engine_mouse (antes só ±1). Não exercitado em execução (XTest não gera eventos smooth); só compila.
+- Light com mutex: Position/Intensity e scene.Mount não disputam mais (race apontada pelo Analista).
+- README: audio.Load só valida e decodifica; o dispositivo abre no primeiro Play.
+- go-only sem avanço nesta execução.
+
+Verificação: gofmt, go vet, go build, go test no Linux e cross-compile Windows (mingw) passando. Windows não executado.
+
+Relatório do Testador (xvfb, 5 projetos): build cache 0,7 s; binário 4,82-5,53 MB; RSS 79 MB (95-98 com -race), 110 MB com 5000 itens e 206 MB com 20000; CPU ociosa 2-3 ticks só com OnFrame, 3% com 5000 itens (refresh O(N)), 11% com 20000. Bugs: Bind lê a variável sem atomic (race se outra goroutine escreve fora de Do/Async; sem doc); Mouse() dentro de OnFrame faz race em pointerLock e não surte efeito; Close antes do Start e 2º Start voltam sem aviso; erro de Style sem indicar elemento; muitos valores inválidos aceitos (Width negativo, Fov 0, Every(0), SetFPS<=0); sem rolagem alguma; OnChange entrega valor antigo. Atritos: layout inline, nomes de tecla estritos sem lista de aliases.
+
+Relatório do Analista (só leitura): construtores inconsistentes (NewCam, NewLight, LoadModel, Load); audio exige import _ do motor; Close tem TOCTOU com Start; SetTitle faz C.free sem lock; Place/Camera/Light por quadro com o mesmo valor custam cgo+malloc+g_idle_add (patch: não enviar se não mudou); Sound depois de Close ainda atravessa o cgo (patch: flag closed); spinlock de áudio com I/O dentro; audio_probe abre o arquivo duas vezes; View.send segura lock durante o cgo. Corrigido só o Light. Patch completo em docs não salvo (scratchpad).
+
+Próximos passos:
+1. Não enviar Place/Camera/Light ao motor quando o valor não mudou; Sound com estado fechado.
+2. OnKey; Size/OnResize; Start() error; vulkan.Available().
+3. Clip + scroll em Div; doc de thread-safety (Bind, Async, Do) e de Mouse() antes do Start.
+4. Mutex no lugar do spinlock de áudio; uma abertura só no probe+init.
+5. Lista suja no refresh (10 mil nós = 3% ocioso); coalescer entrada em C.
+6. Validar Style/Every/SetFPS; erro de Style com o elemento.
+7. go-only: ring C→Go ligado ao evq, C bloqueante sem cgo, Windows em Go puro.
