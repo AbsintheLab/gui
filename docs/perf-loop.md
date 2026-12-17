@@ -655,3 +655,23 @@ Próximos passos:
 5. Stop/context em Async/Every/At; Enabled; validar volume; Gamepad fora da faixa sem panic; silenciar ALSA/JACK.
 6. Bind[T] genérico; clean em uma passada.
 7. go-only: ring C→Go ligado ao evq, C bloqueante sem cgo, Windows em Go puro.
+
+## 2026-12-17 08:22 UTC (execução 31)
+
+Mudou:
+- Sem mudança de código. Tentei tirar o defer de Texts.current: sem ganho mensurável (BenchmarkRefreshUnchanged 1000 Texts ~19-21 µs/op antes e depois, 0 alocações; a máquina está mais lenta que nas execuções 1-2), então foi desfeito.
+- go-only sem avanço nesta execução.
+
+Relatório do Testador (xvfb + xdotool, 4 projetos): build frio 68 s, cache 0,8 s; binário 4,82-4,88 MB; RSS 78-79 MB; CPU ociosa ~0. Bind de float32/rune/byte/Duration/bool/Stringer/error funciona. Async.Every para ao fechar. Do antes do Start executa. Sem compositor a transparência avisa no stderr. WebView sem WebKitGTK só loga e o app segue. Bugs/atritos: Input focado engole Enter e Tab (Key dá 0), Tab não muda foco, sem OnSubmit/Focus(); Bind(**string) mostra endereço e Bind(&rune) mostra número, sem aviso; janela abre 400x400 e centralizada sem doc; Start não sinaliza Vulkan/WebView indisponível; Async sem Stop; Page recebe *Container e Div devolve *Containers; Bind float64 sem formato.
+
+Relatório do Analista: refresh roda após todo lote e varre todos os Texts/Buttons/Inputs (O(N) ocioso, 1 lock por nó); Bind default com reflect+Sprint; ui_set_text refaz Pango e relayout total quando a largura muda; Instance.Place/Camera/Sound fazem 1 cgo+calloc+g_idle_add e ui_instance/ui_set_camera varrem todos os nós (falta índice de views Vulkan); hit_test O(N) por movimento do mouse; place_webviews varre tudo a cada layout; Inputs.changed copia o valor inteiro por tecla; View.Send faz 3 alocações; on_set_root bloqueia o loop. Faltam Enabled, Tooltip, eventos por elemento, Opacity/Overflow/fonte/Gap no Style, OnResize/Size/DPI, OnClose, Eval com retorno, Seek/OnEnd no áudio. Nada disso foi corrigido nesta execução.
+
+Verificação: go vet, build e test no Linux passando; cross-compile Windows não reexecutado (sem mudança de código).
+
+Próximos passos:
+1. Lista suja no refresh: SetText/SetValue marcam o nó; slice separado só dos nós com Bind (read != nil); não varrer quando o lote não mexe em estado.
+2. Índice de views Vulkan em ui (sem varrer nós) e lote de comandos 3D.
+3. Input: Enter/Tab, OnSubmit, Focus(); Bind com aviso para tipos sem suporte.
+4. Clip + scroll em Div; Enabled; Stop/context em Async.
+5. Hit-test só em nós interativos; ui_set_text sem relayout total.
+6. go-only: ring C→Go ligado ao evq, C bloqueante sem cgo, Windows em Go puro.
