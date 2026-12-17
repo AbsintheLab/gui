@@ -696,3 +696,23 @@ Próximos passos:
 4. Input: Enter/Tab, OnSubmit, Focus(), seleção e Ctrl+C/X/A; doc do layout inline/block.
 5. Clip + scroll em Div; Enabled; limite de history e Replace.
 6. go-only: ring C→Go ligado ao evq (agora com floats corretos), C bloqueante sem cgo, Windows em Go puro.
+
+## 2026-12-17 10:22 UTC (execução 33)
+
+Mudou:
+- Race em mount corrigida: Buttons, Inputs e Texts leem o texto/valor sob o lock do nó ao montar (antes Buttons.mount lia b.Text sem b.mu; achado do Testador com -race). go test -race passa.
+- go-only sem avanço nesta execução.
+
+Verificação: gofmt, go vet, go build, go test (e -race na raiz) no Linux e cross-compile Windows (mingw) passando. Windows não executado.
+
+Relatório do Testador (xvfb, 5 projetos): build frio 65-69 s, cache 0,7 s; binário 4,8 MB (5,5 com vulkan); RSS ~79 MB (97 com -race); CPU ociosa 3-4 ticks só com OnFrame a 60 fps. Bugs: race do mount (corrigido); audio.Load/Stream abrem o dispositivo e despejam ~35 linhas ALSA/JACK mesmo com arquivo inválido; Vulkans.OnFrame nunca dispara sem GPU, sem aviso na doc; Navigate de página inexistente só imprime em stdout. Atritos: SetVolume não valida; sem vulkan.Available(); Vulkans.Apply(nil) ignorado; README sem seção Vulkan nem thread-safety. Não coberto: digitação/Tab, scroll real, GPU, WebView.
+
+Relatório do Analista (só leitura): faltam handles/Ref de elemento, eventos por elemento (OnClick só em Button), seleção de texto, fonte/opacity/gap no Style, SetLogger/OnError, OnStart/OnShutdown, toque/gestos, Window com Size/OnResize/OnClose/Scale, clipboard/diálogos/DnD, estados :focus/:disabled. Custos: Vulkans.Apply O(n²) com calloc por chamada, Style copiado por valor por elemento (Style.Compile resolveria), guiInputChanged copia o valor inteiro por tecla, engine_lock global. Nada corrigido além do race.
+
+Próximos passos:
+1. audio: validar arquivo antes de abrir o dispositivo; silenciar ALSA/JACK; validar SetVolume.
+2. Lista suja no refresh; índice de views Vulkan; Vulkans.Apply sem O(n²).
+3. Coalescer teclado/mouse/gamepad em C, 1 snapshot por quadro.
+4. Clip + scroll em Div; eventos por elemento; Ref; Input Enter/Tab/OnSubmit.
+5. SetLogger/OnError; docs de Vulkan e thread-safety; vulkan.Available().
+6. go-only: ring C→Go ligado ao evq, C bloqueante sem cgo, Windows em Go puro.

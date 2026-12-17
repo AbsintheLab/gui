@@ -346,9 +346,12 @@ func (b *Buttons) mount(e *C.Element, color string, m *mounter) error {
 		return fmt.Errorf("button %q: %w", b.Text, err)
 	}
 	e.kind = C.ELEMENT_BUTTON
-	b.shown, b.id = b.Text, m.count-1
+	b.mu.Lock()
+	text := b.Text
+	b.shown, b.id = text, m.count-1
+	b.mu.Unlock()
 	m.buttons = append(m.buttons, b)
-	e.button.text = m.cstring(b.Text)
+	e.button.text = m.cstring(text)
 	e.button.on_click = m.callback(b.fn)
 	return nil
 }
@@ -359,10 +362,11 @@ func (in *Inputs) mount(e *C.Element, color string, m *mounter) error {
 	}
 	e.kind = C.ELEMENT_INPUT
 	in.mu.Lock()
-	in.shown, in.id = in.value, m.count-1
+	value := in.value
+	in.shown, in.id = value, m.count-1
 	in.mu.Unlock()
 	m.inputs = append(m.inputs, in)
-	e.input.value = m.cstring(in.shown)
+	e.input.value = m.cstring(value)
 	e.input.placeholder = m.cstring(in.Placeholder)
 	e.input.on_change = m.register(in)
 	return nil
@@ -422,11 +426,11 @@ func (t *Texts) mount(e *C.Element, color string, m *mounter) error {
 	if err := t.Style.apply(e, color, "inline"); err != nil {
 		return fmt.Errorf("text %q: %w", t.Text, err)
 	}
-	t.current()
+	text, _ := t.current()
 	t.id = m.count - 1
 	m.texts = append(m.texts, t)
 
 	e.kind = C.ELEMENT_TEXT
-	e.text.text = m.cstring(t.shown)
+	e.text.text = m.cstring(text)
 	return nil
 }
