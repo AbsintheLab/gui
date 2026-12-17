@@ -883,3 +883,24 @@ Próximos passos:
 4. Lista suja no refresh; separar teclas e pads em guiKey; reciclar ids de callback.
 5. OnKey; Size/OnResize; Start() error; vulkan.Available(); docs de Navigate/Async/Every.
 6. go-only: ring C→Go ligado ao evq, C bloqueante sem cgo, Windows em Go puro.
+
+## 2026-12-17 19:22 UTC (execução 42)
+
+Mudou:
+- Vulkans.Apply poda as instâncias removidas de v.objects (scene.Live), então a lista não cresce mais com Remove/Place repetidos. Teste TestLiveDropsRemoved.
+- go-only sem avanço nesta execução.
+
+Verificação: gofmt, go vet, go build, go test no Linux e cross-compile Windows (mingw) passando. Windows não executado.
+
+Relatório do Testador (xvfb + xdotool, 4 projetos): build frio 65 s, cache 0,8 s; binário 4,82-4,88 MB; RSS 78-79 MB (85 com 3000 Buttons); CPU ociosa 1-3 ticks/3 s, 4-5 com 3000 Buttons. Bugs reconfirmados: Input focado engole Enter/Tab/F5/Escape e Tab não move o foco; Div com Height fixo sem clip/scroll (cliques fora da Div ainda acionam o overflow); Button/Text inline colados e Button sem aparência padrão; Every(0) roda uma vez; aviso de composição no stdout; Vulkan sem GPU sem vulkan.Available().
+
+Relatório do Analista (só leitura, não aplicado): macOS/iOS/Android são stubs; só Button tem OnClick (sem OnHover/OnScroll em Div/Text); layout só block/inline; Input sem seleção/Ctrl+C/X/A; sem clipboard, diálogos, multijanela, animações; Bind lê o ponteiro sem sincronização (race por contrato, não documentada). Custos: refresh O(N) sem lista suja; uma chamada cgo e um malloc por Instance.Place/Camera (falta engine_instances em lote); clean/C.CString por texto; register() com mutex global e alocação por callback; evq pronto mas fora do caminho de teclas/mouse; hit_test linear e sem damage rect; filas do loop e da web sem limite; Styles.merge com reflect.
+
+Próximos passos:
+1. Lista suja por elemento no refresh e Value[T] explícito (elimina o O(N) ocioso).
+2. engine_instances em lote e Camera/Instance.Set atômico (uma chamada cgo por quadro).
+3. Input: Enter/Tab/F-keys, OnSubmit, Focus(), Ctrl+A/C/X; caret preservado em SetValue.
+4. Clip + scroll em Div com hit-test respeitando o clip; estilo de texto; Button com aparência padrão.
+5. Ligar evq a guiKey/guiMouse; limitar filas do loop e da web; reciclar ids de callback.
+6. OnKey; Size/OnResize; Start() error; vulkan.Available(); validar Every(<=0); docs de Bind/Async/Navigate.
+7. go-only: ring C→Go ligado ao evq, C bloqueante sem cgo, Windows em Go puro.

@@ -503,6 +503,7 @@ func (v *Vulkans) Apply(objects ...vulkan.Object) *Vulkans {
 	objects = scene.Compact(objects)
 	scene.Restore(objects)
 	v.mu.Lock()
+	v.objects = scene.Live(v.objects)
 	for _, o := range objects {
 		if !slices.Contains(v.objects, o) {
 			v.objects = append(v.objects, o)

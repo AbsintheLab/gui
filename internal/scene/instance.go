@@ -88,6 +88,24 @@ func Restore(objects []Object) {
 	}
 }
 
+// Live drops the removed instances from objects in place.
+func Live(objects []Object) []Object {
+	out := objects[:0]
+	for _, o := range objects {
+		if i, ok := o.(*Instance); ok {
+			i.mu.Lock()
+			gone := i.removed
+			i.mu.Unlock()
+			if gone {
+				continue
+			}
+		}
+		out = append(out, o)
+	}
+	clear(objects[len(out):])
+	return out
+}
+
 func Compact(objects []Object) []Object {
 	out := objects[:0:0]
 	for _, o := range objects {
