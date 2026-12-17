@@ -393,10 +393,11 @@ type frameFunc struct {
 	queued atomic.Bool
 	last   time.Time // touched only on the loop goroutine
 	post   func()
+	dead   atomic.Bool
 }
 
 func (f *frameFunc) tick(l *loop) {
-	if !f.queued.Swap(true) {
+	if !f.dead.Load() && !f.queued.Swap(true) {
 		if f.post == nil {
 			f.post = f.run
 		}
@@ -412,6 +413,12 @@ func (f *frameFunc) run() {
 		dt = now.Sub(f.last).Seconds()
 	}
 	f.last = now
+	defer func() {
+		if r := recover(); r != nil {
+			f.dead.Store(true)
+			fmt.Fprintf(os.Stderr, "gui: panic in OnFrame, callback disabled: %v\n%s", r, debug.Stack())
+		}
+	}()
 	f.fn(dt)
 }
 

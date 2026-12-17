@@ -592,3 +592,24 @@ Próximos passos:
 5. Clip + scroll em Div; Wrap/WhiteSpace; foco por Tab, Focus(), OnSubmit.
 6. Close/Minimize/Maximize/Do encadeáveis; Start() error; gate de plataforma.
 7. go-only: ring C→Go ligado ao evq, C bloqueante sem cgo, Windows em Go puro.
+
+## 2026-12-17 05:22 UTC (execução 28)
+
+Mudou:
+- Panic em OnFrame/frameFunc agora é logado uma vez com stack e o callback é desligado (antes: um log com stack por quadro, ~300 em 5 s). Teste TestFramePanicDisables (frame_test.go).
+- go-only sem avanço nesta execução.
+
+Verificação: gofmt, go vet, go build, go test no Linux e cross-compile Windows (mingw) passando. Windows não executado.
+
+Relatório do Testador (xvfb + injetor XTest, 5 projetos): build frio 45 s, cache 0,6 s; binário 4,8-4,9 MB (5,5 MB com áudio + Vulkan); RSS 78,5-79 MB (84,5 MB com áudio + Vulkan); CPU 0 ticks sem OnFrame, 3-8 ticks em 6 s com Async 100-300 ms. Bugs novos: (1) Navigate (ou Do) postado durante a primeira montagem, antes do motor rodar, é descartado em silêncio (engine_set_root devolve false com engine_running falso, linux_daemon.c:724; show() em provider.go:208 não loga); (2) hover se perde após remount com o ponteiro parado. Atritos: Width negativo vira largura automática em silêncio; Bind de float32 mostra dígitos crus, rune/byte mostram número; Async com SetValue sobrescreve digitação; Navigate dentro de builder cria cadeia sem limite; Enter e Tab não geram evento. Sem crash.
+
+Relatório do Analista: lacunas vs Gio/Fyne/Qt: sem Checkbox/Radio/Slider/Select/Image/Tabs/lista virtualizada, sem flex/grid/clip/scroll, sem acessibilidade, DPI público, clipboard público (colar é bloqueante, ui.c:447), drag and drop, diálogos, multijanela, tray, atalhos com modificadores, animações, headless. Inconsistências: Down vs Bottom em Padding/Margin; três SetSize; Model.Place vs Instance.Place; Light não é viva, Camera é; Texts/Buttons.SetText sem lock (race). Custos: OnFrame por Ticker + post + refresh O(N); mount com ~3 alocações por nó (arena resolveria); 1 cgo por Place/Camera/Sound; View.Send com json.Marshal; Key com lock global por consulta; Vulkan faz readback e queue_draw por quadro. Corrigido nesta execução: só o panic em OnFrame.
+
+Próximos passos:
+1. Navigate/Do antes do motor rodar: segurar a fila ou logar; hover após remount.
+2. Arena de strings no mounter (1 free) e lock/atomic uniforme em Texts/Buttons.SetText (race).
+3. Validar Key na criação (comma etc.) e doc dos nomes; Style inválido com erro claro (Width negativo).
+4. Clip + scroll em Div; Wrap/WhiteSpace; foco por Tab, Focus(), OnSubmit.
+5. OnFrame pelo frame clock do GTK; ligar mouse/input/web ao evq; guiInvoke sem chan por tick.
+6. Bind[T] genérico; clean em uma passada; engine_set_texts com buffer reutilizável.
+7. go-only: ring C→Go ligado ao evq, C bloqueante sem cgo, Windows em Go puro.
