@@ -529,3 +529,24 @@ Próximos passos:
 4. Clip + scroll em Div; Append/Clear/Remove; Input.OnChange+Navigate sem perder foco.
 5. Dividir o unity build C para reduzir o build frio.
 6. go-only: ring C→Go ligado ao evq, C bloqueante sem cgo, Windows em Go puro.
+
+## 2026-12-17 02:22 UTC (execução 25)
+
+Mudou:
+- Tabela de callbacks (callback.go): lookup deixou de usar mutex + map e passou a usar chunks de atomic.Pointer indexados pelo id (register ainda usa o lock; lookup e unregister não). BenchmarkLookup: 16,6 ns/op → 1,1 ns/op, 0 alocações. Teste TestRegisterLookup (callback_test.go). Cada guiInvoke/OnFrame deixa de pegar o lock global.
+- go-only sem avanço nesta execução.
+
+Verificação: go vet, build, test no Linux e cross-compile Windows (mingw); ver commit. Windows não executado.
+
+Relatório do Testador (xvfb, 5 projetos): build frio 57,9 s, cache 0,7 s; binário 4,8 MB (5,57 MB com Vulkan + audio); RSS ocioso 79 MB (83 MB com Vulkan/audio/gamepad), 109 MB com 5000 Texts (~6 KB por Text com Hover); CPU ociosa 0 ticks sem OnFrame, ~2% com 5000 Texts + OnFrame vazio. Bugs abertos: scroll não faz nada em lista longa; Tab não muda foco entre Inputs e Ctrl+A não seleciona; Text com Width corta sem quebrar e inline por padrão cola os Texts; Key.Click consome o clique (segundo Click no quadro dá false); Escape não fecha a janela (sem doc). Sem crash.
+
+Relatório do Analista: sem Value[T] tipado; sem Gap/Wrap/Grid/Overlay; sem foco/Tab/OnKey com modificadores/Focus(); sem Scale, Clipboard, diálogos, SetIcon, tema, fontes, imagens; Start() sem error nem context; sem modo headless de teste. Inconsistências: Close/Minimize/Maximize/Do não encadeiam e Minimize/Maximize antes do Start são descartados; Page/Navigate duplicados em App e children; Vulkans.Apply vs WebViews.Apply. Custos: guiInvoke com chan por tick (awaitFunc); loop.post com mutex + slice e evq só usado por teclado/gamepad (ligar mouse/input/web); Sound com 1 cgo por setter e Playing por quadro. Corrigido: só o lookup de callbacks.
+
+Próximos passos:
+1. Clip + scroll em Div; Wrap/WhiteSpace; Display padrão block para Text/Input.
+2. Foco por Tab, Focus(), OnSubmit, Ctrl+A/C/V em Input.
+3. Close/Minimize/Maximize/Do encadeáveis e guardados antes do Start; Start() error.
+4. Ligar mouse/input/web ao evq; guiInvoke sem chan por tick; OnFrame pelo frame clock do GTK.
+5. vulkan.Available(), Eval com retorno, Seek/Position/OnEnd no áudio.
+6. go-only: ring C→Go ligado ao evq, C bloqueante sem cgo, Windows em Go puro.
+7. README: Display, Click consome, Escape/F11, Hover, Async, Navigate, Use.

@@ -22,11 +22,19 @@ import (
 	"github.com/AbsintheLab/gui/internal/web"
 )
 
-var callbacks = struct {
+const (
+	cbChunkBits = 10
+	cbChunkSize = 1 << cbChunkBits
+	cbChunks    = 1 << 14
+)
+
+type cbChunk [cbChunkSize]atomic.Pointer[any]
+
+var callbacks struct {
 	sync.Mutex
-	next uintptr
-	fns  map[uintptr]any
-}{fns: map[uintptr]any{}}
+	next   uintptr
+	chunks [cbChunks]atomic.Pointer[cbChunk]
+}
 
 func registerCallback(fn func()) C.uintptr_t {
 	if fn == nil {
@@ -39,20 +47,43 @@ func register(v any) C.uintptr_t {
 	callbacks.Lock()
 	defer callbacks.Unlock()
 	callbacks.next++
-	callbacks.fns[callbacks.next] = v
-	return C.uintptr_t(callbacks.next)
+	id := callbacks.next
+	hi := id >> cbChunkBits
+	if hi >= cbChunks {
+		panic("gui: callback table full")
+	}
+	c := callbacks.chunks[hi].Load()
+	if c == nil {
+		c = new(cbChunk)
+		callbacks.chunks[hi].Store(c)
+	}
+	c[id&(cbChunkSize-1)].Store(&v)
+	return C.uintptr_t(id)
 }
 
 func unregisterCallback(id C.uintptr_t) {
-	callbacks.Lock()
-	delete(callbacks.fns, uintptr(id))
-	callbacks.Unlock()
+	hi := uintptr(id) >> cbChunkBits
+	if hi >= cbChunks {
+		return
+	}
+	if c := callbacks.chunks[hi].Load(); c != nil {
+		c[uintptr(id)&(cbChunkSize-1)].Store(nil)
+	}
 }
 
 func lookup(id C.uintptr_t) any {
-	callbacks.Lock()
-	defer callbacks.Unlock()
-	return callbacks.fns[uintptr(id)]
+	hi := uintptr(id) >> cbChunkBits
+	if hi >= cbChunks {
+		return nil
+	}
+	c := callbacks.chunks[hi].Load()
+	if c == nil {
+		return nil
+	}
+	if p := c[uintptr(id)&(cbChunkSize-1)].Load(); p != nil {
+		return *p
+	}
+	return nil
 }
 
 type loop struct {
