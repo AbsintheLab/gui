@@ -716,3 +716,25 @@ Próximos passos:
 4. Clip + scroll em Div; eventos por elemento; Ref; Input Enter/Tab/OnSubmit.
 5. SetLogger/OnError; docs de Vulkan e thread-safety; vulkan.Available().
 6. go-only: ring C→Go ligado ao evq, C bloqueante sem cgo, Windows em Go puro.
+
+## 2026-12-17 11:22 UTC (execução 34)
+
+Mudou:
+- audio.Load/Stream valida o arquivo com ma_decoder (audio_probe) antes de abrir o dispositivo: arquivo inválido ou inexistente falha em microssegundos, sem ruído ALSA/JACK. Confirmado pelo Testador (xvfb). SetVolume ainda abre o dispositivo na primeira chamada.
+- Dirty por Bind avaliado de novo e não feito: Text é campo público e pode ser escrito sem marcação, então não dá para pular a varredura sem mudar a semântica; o custo medido na execução 24 (~4 ns por Text) não justifica.
+- go-only sem avanço nesta execução.
+
+Verificação: gofmt, go vet, go build, go test no Linux e cross-compile Windows (mingw) passando. Windows não executado.
+
+Relatório do Testador (xvfb + xdotool, 4 projetos): build frio 77 s, cache 0,8 s; binário 4,82-5,53 MB; RSS 77-83 MB; CPU ociosa 1-2% só com OnFrame/Async. Sem crash. Digitação e acentos em Input, scroll e Vulkan sem GPU (avisa no stderr) funcionam. Bugs: Div com Height fixo não recorta nem rola; Tab/Enter/Ctrl+A em Input não fazem nada; audio.SetVolume(-5) sem validação e abre o dispositivo com ~41 linhas ALSA/JACK; Minimize antes do Start ignorado; Vulkans.OnFrame não dispara sem GPU, sem API para saber. Docs faltando: áudio só abre dispositivo em SetVolume/Play, Page/Navigate/Async, thread-safety do Bind, Div sem overflow.
+
+Relatório do Analista (só leitura): o dirty por Bind é baixa prioridade (4-7% de CPU a 60 Hz vem do ticker/post/cgo, não do refresh); sugere OnFrame pelo frame clock do GTK como nº 1. Faltam Ref/handle de elemento com Remove/Append, Enabled, Focus, layout flex/grid, clip e scroll, Start() error, vulkan.Available(). Inconsistências: Close/Minimize/Back/Do sem retorno encadeável, Page(*Container) vs Div(*Containers), erros por error vs panic. Custos: cgo + g_idle_add por item (camera, instance, web, audio, window), CString + closure por campo no mount, guiInvoke cria canal por chamada. Nada disso foi corrigido nesta execução.
+
+Próximos passos:
+1. OnFrame pelo frame clock do GTK e pausa sem foco.
+2. Clip + scroll em Div; Display block por padrão.
+3. Input: Enter/Tab, OnSubmit, Focus(); Ref de elemento, Enabled.
+4. audio.SetVolume validado e sem abrir dispositivo antes do Play; doc de áudio.
+5. Coalescer teclado/mouse/gamepad em C, 1 snapshot por quadro; índice de views Vulkan.
+6. Start() error, vulkan.Available(), docs de Page/Async/thread-safety.
+7. go-only: ring C→Go ligado ao evq, C bloqueante sem cgo, Windows em Go puro.

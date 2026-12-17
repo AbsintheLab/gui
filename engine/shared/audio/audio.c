@@ -53,11 +53,28 @@ static bool audio_store(uint64_t id, ma_sound *s) {
     return ok;
 }
 
-bool audio_load(uint64_t id, const char *path, size_t path_len, bool stream, const char **error) {
-    *error = audio_start();
-    if (*error) {
-        return false;
+static ma_result audio_probe(const char *name) {
+    ma_decoder d;
+    ma_result r;
+#ifdef _WIN32
+    int n = MultiByteToWideChar(CP_UTF8, 0, name, -1, NULL, 0);
+    wchar_t *wide = n > 0 ? malloc((size_t)n * sizeof(wchar_t)) : NULL;
+    if (!wide) {
+        return MA_INVALID_ARGS;
     }
+    MultiByteToWideChar(CP_UTF8, 0, name, -1, wide, n);
+    r = ma_decoder_init_file_w(wide, NULL, &d);
+    free(wide);
+#else
+    r = ma_decoder_init_file(name, NULL, &d);
+#endif
+    if (r == MA_SUCCESS) {
+        ma_decoder_uninit(&d);
+    }
+    return r;
+}
+
+bool audio_load(uint64_t id, const char *path, size_t path_len, bool stream, const char **error) {
     char *name = malloc(path_len + 1);
     ma_sound *s = malloc(sizeof(*s));
     if (!name || !s) {
@@ -69,8 +86,22 @@ bool audio_load(uint64_t id, const char *path, size_t path_len, bool stream, con
     memcpy(name, path, path_len);
     name[path_len] = '\0';
 
+    ma_result r = audio_probe(name);
+    if (r == MA_SUCCESS) {
+        *error = audio_start();
+        if (*error) {
+            free(name);
+            free(s);
+            return false;
+        }
+    } else {
+        free(name);
+        free(s);
+        *error = ma_result_description(r);
+        return false;
+    }
+
     ma_uint32 flags = MA_SOUND_FLAG_NO_SPATIALIZATION | (stream ? MA_SOUND_FLAG_STREAM : MA_SOUND_FLAG_DECODE);
-    ma_result r;
 #ifdef _WIN32
     int n = MultiByteToWideChar(CP_UTF8, 0, name, -1, NULL, 0);
     wchar_t *wide = n > 0 ? malloc((size_t)n * sizeof(wchar_t)) : NULL;
