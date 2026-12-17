@@ -904,3 +904,23 @@ Próximos passos:
 5. Ligar evq a guiKey/guiMouse; limitar filas do loop e da web; reciclar ids de callback.
 6. OnKey; Size/OnResize; Start() error; vulkan.Available(); validar Every(<=0); docs de Bind/Async/Navigate.
 7. go-only: ring C→Go ligado ao evq, C bloqueante sem cgo, Windows em Go puro.
+
+## 2026-12-17 20:22 UTC (execução 43)
+
+Mudou:
+- Removido o engine_set_text morto do motor Linux (e TextUpdate/on_set_text); nenhum Go o chamava, o caminho vivo é engine_set_texts. Windows e stubs mantêm (Windows o usa internamente).
+- go-only sem avanço nesta execução.
+
+Verificação: go vet, go build, go test no Linux e cross-compile Windows (mingw) passando. Windows não executado.
+
+Relatório do Testador (xvfb, clicador XTest próprio; 5 projetos): build frio 58-61 s, cache 0,7 s; binário 4,82-4,87 MB; RSS 79 MB (89 com 5000 Texts, 92 com OnFrame + 3 Binds); CPU ociosa ~10% com 5000 Texts + OnFrame 60 Hz + 3 Binds. Bugs: Async com Sleep congela a UI (20 s sem cliques); Start após Close reabre a janela; SetMinWidth vence SetSize em silêncio; Buttons sem Style colados no exemplo do README; Style inválido dá panic no Start sem apontar a linha. Aviso de composição já vai para stderr. Docs faltando: Async na thread da UI, segundo Start, precedência de Min/Max, validação de Style só no Start.
+
+Relatório do Analista (só leitura): Styles.merge com reflect por nó com Hover; toC faz parseColor 3x por nó (ToLower aloca); cstring = C.CString + closure por texto (arena única resolveria); register com mutex global e alocação por callback; refresh trava um mutex por Button/Input por tick; Bind com Stringer usa fmt.Sprint por tick; guiKey/guiMouse com mutex global (mouse a ~1000 Hz); engine_set_texts copia o lote duas vezes. Corrigido: só o código morto. O resto ficou.
+
+Próximos passos:
+1. Arena de strings no mount; mergeFast sem reflect; cache de cor.
+2. Lista suja por elemento no refresh (elimina os 10% ociosos com 5000 Texts + OnFrame) e Value[T].
+3. guiKey/guiMouse com atomics; ligar evq.
+4. Async fora da thread do loop (ou documentar); Start após Close; docs de Min/Max e validação de Style.
+5. Input Enter/Tab/OnSubmit; clip + scroll em Div; vulkan.Available().
+6. go-only: ring C→Go ligado ao evq, C bloqueante sem cgo, Windows em Go puro.

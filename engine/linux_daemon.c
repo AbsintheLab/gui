@@ -14,12 +14,6 @@
 #include "engine/linux/ui.c"
 
 typedef struct {
-    uintptr_t id;
-    size_t    len;
-    char      text[];
-} TextUpdate;
-
-typedef struct {
     size_t size;
     char   records[];
 } TextBatch;
@@ -191,16 +185,6 @@ static gboolean on_mouse_lock(gpointer data) {
     if (engine_ui && engine_area) {
         mouse_set_lock(engine_area, engine_ui, GPOINTER_TO_INT(data) != 0);
     }
-    return G_SOURCE_REMOVE;
-}
-
-static gboolean on_set_text(gpointer data) {
-    TextUpdate *u = data;
-    if (engine_ui) {
-        ui_set_text(engine_ui, u->id, u->text, u->len);
-        gtk_widget_queue_draw(engine_ui->widget);
-    }
-    free(u);
     return G_SOURCE_REMOVE;
 }
 
@@ -682,29 +666,6 @@ void engine_start(App *app) {
     ui_destroy(ui);
     while (g_main_context_pending(NULL)) {
         g_main_context_iteration(NULL, FALSE);
-    }
-}
-
-void engine_set_text(uintptr_t id, const char *text, size_t len) {
-    TextUpdate *u = malloc(sizeof(*u) + len);
-    if (!u) {
-        return;
-    }
-    u->id = id;
-    u->len = len;
-    if (len > 0) {
-        memcpy(u->text, text, len);
-    }
-
-    pthread_mutex_lock(&engine_lock);
-    bool running = engine_running;
-    if (running) {
-        g_idle_add(on_set_text, u);
-    }
-    pthread_mutex_unlock(&engine_lock);
-
-    if (!running) {
-        free(u);
     }
 }
 
