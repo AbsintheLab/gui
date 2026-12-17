@@ -38,8 +38,7 @@ func (m *Model) Place(x, y, z float32) *Instance {
 func (i *Instance) Place(x, y, z float32) *Instance {
 	i.mu.Lock()
 	i.position = [3]float32{x, y, z}
-	i.mu.Unlock()
-	i.send(C.INSTANCE_PLACE)
+	i.sendLocked(C.INSTANCE_PLACE)
 	return i
 }
 
@@ -52,8 +51,7 @@ func (i *Instance) PlayAnimation(name string) *Instance {
 	}
 	i.mu.Lock()
 	i.animation = int32(idx)
-	i.mu.Unlock()
-	i.send(C.INSTANCE_PLAY)
+	i.sendLocked(C.INSTANCE_PLAY)
 	return i
 }
 
@@ -61,17 +59,15 @@ func (i *Instance) PlayAnimation(name string) *Instance {
 func (i *Instance) Remove() {
 	i.mu.Lock()
 	i.removed = true
-	i.mu.Unlock()
-	i.send(C.INSTANCE_REMOVE)
+	i.sendLocked(C.INSTANCE_REMOVE)
 }
 
-func (i *Instance) send(op int32) {
-	if OnInstance == nil {
+func (i *Instance) sendLocked(op int32) {
+	pos, anim, removed := i.position, i.animation, i.removed
+	i.mu.Unlock()
+	if OnInstance == nil || (removed && op != C.INSTANCE_REMOVE) {
 		return
 	}
-	i.mu.Lock()
-	pos, anim := i.position, i.animation
-	i.mu.Unlock()
 	OnInstance(i.id, op, pos, anim)
 }
 

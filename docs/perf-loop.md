@@ -613,3 +613,24 @@ Próximos passos:
 5. OnFrame pelo frame clock do GTK; ligar mouse/input/web ao evq; guiInvoke sem chan por tick.
 6. Bind[T] genérico; clean em uma passada; engine_set_texts com buffer reutilizável.
 7. go-only: ring C→Go ligado ao evq, C bloqueante sem cgo, Windows em Go puro.
+
+## 2026-12-17 06:22 UTC (execução 29)
+
+Mudou:
+- Instance.Place/PlayAnimation/Remove leem e enviam o estado com um lock só (antes: lock, unlock, lock, unlock) e instância removida não envia mais Place/Play ao motor. BenchmarkInstancePlace (internal/scene): 41,1 ns → 27,4 ns, 0 alocações. Teste TestRemovedInstanceSendsNothing.
+- go-only sem avanço nesta execução.
+
+Verificação: gofmt, go vet, go build, go test no Linux e cross-compile Windows (mingw). Windows não executado.
+
+Relatório do Testador (xvfb, 3 projetos): build frio ~79 s, cache 0,8 s; binário 4,82-4,89 MB; RSS 78,7 MB (janela sem barra/transparente), 84 MB com 3000 Texts; CPU 0 ticks ocioso, ~3,7% com Async Every(50ms) sobre 3000 nós (refresh O(N)). Achados: Close/Minimize/Maximize não encadeiam e Minimize/Maximize antes do Start são descartados; falta doc de thread-safety de Async/Bind/SetText (race vista pelo usuário com n++ em Async); Page recebe *Container mas Div devolve *Containers (atrito); README sem Page/Navigate/Back/Use; panic em OnFrame desliga o callback só com aviso no stderr (~20 linhas de stack). Não verificado: digitação, Tab, scroll, Vulkan, áudio, WebView.
+
+Relatório do Analista: Sound/Model sem estado closed nem finalizador; comandos de Sound antes do Start descartados (mesmo padrão do Navigate); Light sem mutex (race latente com Position); Mount faz calloc/free de lights e instances por Apply e 2 locks por instância; View.Send com json.Marshal; gamepad com 1 lock por consulta (5-10 por quadro; snapshot atômico resolveria); Instance sem rotação/escala/visibilidade/lote; webview sem Eval com retorno nem OnLoad/OnError; sem inspetor de debug, animações, tema, multijanela. Corrigido: só os locks de Instance.
+
+Próximos passos:
+1. Snapshot atômico do gamepad por quadro; Mount com um lock por instância e sem calloc por Apply; Light com lock.
+2. Sound/Instance: guardar comandos antes do Start e ignorar após Close; Close idempotente com finalizador.
+3. Navigate/Do antes do motor rodar: segurar a fila ou logar; hover após remount.
+4. Arena de strings no mounter (1 free) e lock/atomic uniforme em Texts/Buttons.SetText (race); doc de thread-safety.
+5. Clip + scroll em Div; Wrap/WhiteSpace; foco por Tab, Focus(), OnSubmit; Close/Minimize/Maximize encadeáveis.
+6. OnFrame pelo frame clock do GTK; refresh incremental em vez de O(N); ligar mouse/input/web ao evq.
+7. go-only: ring C→Go ligado ao evq, C bloqueante sem cgo, Windows em Go puro.
