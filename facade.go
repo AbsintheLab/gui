@@ -279,7 +279,7 @@ func (a *App) Maximize() {
 // SetFPS caps how often the window redraws continuously (Vulkan views) and sets
 // the rate of OnFrame. 0, the default, follows the display (60 for OnFrame).
 func (a *App) SetFPS(fps int) *App {
-	a.c.fps = C.int32_t(max(fps, 0))
+	a.c.fps = C.int32_t(min(max(fps, 0), 1000))
 	return a
 }
 
@@ -424,6 +424,7 @@ func (b *Buttons) SetText(text string) *Buttons {
 	b.mu.Lock()
 	b.Text = text
 	b.mu.Unlock()
+	kick()
 	return b
 }
 
@@ -452,6 +453,7 @@ func (in *Inputs) SetValue(value string) *Inputs {
 	in.mu.Lock()
 	in.value = value
 	in.mu.Unlock()
+	kick()
 	return in
 }
 
@@ -574,6 +576,7 @@ func (t *Texts) SetText(text string) *Texts {
 	t.mu.Lock()
 	t.Text = text
 	t.mu.Unlock()
+	kick()
 	return t
 }
 

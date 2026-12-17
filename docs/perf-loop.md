@@ -842,3 +842,24 @@ Próximos passos:
 4. Clip + scroll em Div; Input Enter/Tab, OnSubmit, Focus().
 5. Mutex no lugar do spinlock de áudio; lista suja no refresh; limite de history e Replace.
 6. go-only: ring C→Go ligado ao evq, C bloqueante sem cgo, Windows em Go puro.
+
+## 2026-12-17 17:22 UTC (execução 40)
+
+Mudou:
+- SetText (Texts/Buttons) e SetValue (Inputs) chamados fora do loop agora acordam o loop (loop.kick + flag dirty), então a tela atualiza sem esperar o próximo evento. Teste TestKickRefreshesOutsideLoop (passa com -race).
+- SetFPS limitado a 0-1000 (antes um valor enorme dava panic no NewTicker).
+- go-only sem avanço nesta execução.
+
+Verificação: gofmt, go vet, go build, go test e cross-compile Windows (mingw) passando. Windows não executado.
+
+Relatório do Testador (xvfb + xdotool, 6 projetos): build frio 61 s, cache 0,8 s; binário 4,81-4,88 MB (5,53 com vulkan+audio); RSS 78-79 MB, 89 MB com 5000 Texts, 120 MB com 20000; CPU ociosa 0 (simples), 2-3 ticks/s com 5000 itens, 8 com 20000 (refresh O(N)). Confirmado: audio.Load abre o ALSA (contradiz README). Bugs abertos: Div sem clip/scroll e Texts irmãos colados; Async com Sleep/Wait bloqueia OnFrame e Every (roda na thread do loop); Every(0) roda uma vez; SetVolume sem validação; Vulkan sem GPU sem API de disponibilidade; aviso de falta de composição vai para stdout; SetValue não dispara OnChange. Docs faltando: thread-safety de Bind/SetText, Async, Every(0), audio e Vulkan disponíveis.
+
+Relatório do Analista (só leitura, não aplicado): (1) Vulkans.v.objects nunca encolhe (podar removidos no Apply); (2) Light duplicada ao reaplicar ao vivo e câmera com ordem diferente após Navigate; (3) audio_load chama audio_start (abre o dispositivo; precisa ma_engine noDevice até o primeiro Play); (4) startMu em internal/sound sem função e spinlock de audio_start gira em CPU durante ma_engine_init; (5) alocações por Camera e Instance.Place antes do cgo; (6) Hover com reflect por nó no mount; (7) validKey linear por chamada de Key; (8) View.Send com 3 alocações; (9) fila do loop e web sem limite; (10) WebViews: sem getter da view, race em view/owned, remount perde Options. Lacunas: IME preedit, seleção/undo, ícone e always-on-top, hotplug de gamepad, Eval com retorno, Invalidate/handle de elemento.
+
+Próximos passos:
+1. Podar v.objects removidos; Light sem duplicata; câmera nova no fim (itens 1-2 do Analista).
+2. audio: não abrir dispositivo no Load (noDevice) e mutex no lugar do spinlock; apagar startMu.
+3. Clip + scroll em Div; Input Enter/Tab, OnSubmit, Focus(); F1-F12 com Input focado.
+4. Lista suja no refresh (20000 itens = 8% de CPU ociosa); reciclar ids de callback; zerar page/history no fim do Start.
+5. OnKey; Size/OnResize; Start() error; vulkan.Available(); validar Every/SetVolume; docs de Async/thread-safety.
+6. go-only: ring C→Go ligado ao evq, C bloqueante sem cgo, Windows em Go puro.

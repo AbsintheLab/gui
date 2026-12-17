@@ -96,6 +96,7 @@ type loop struct {
 	buttons []*Buttons
 	inputs  []*Inputs
 	batch   []byte
+	dirty   atomic.Bool
 }
 
 var running atomic.Pointer[loop]
@@ -111,6 +112,20 @@ func (l *loop) post(fn func()) {
 	select {
 	case l.wake <- struct{}{}:
 	default:
+	}
+}
+
+func (l *loop) kick() {
+	l.dirty.Store(true)
+	select {
+	case l.wake <- struct{}{}:
+	default:
+	}
+}
+
+func kick() {
+	if l := running.Load(); l != nil {
+		l.kick()
 	}
 }
 
@@ -130,7 +145,7 @@ func (l *loop) run() {
 			safe(fn)
 			batch[i] = nil
 		}
-		if len(batch) > 0 {
+		if l.dirty.Swap(false) || len(batch) > 0 {
 			l.refresh()
 		}
 	}

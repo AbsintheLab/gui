@@ -139,3 +139,28 @@ func TestLoopSurvivesPanic(t *testing.T) {
 		t.Fatal("loop died after panic")
 	}
 }
+
+func TestKickRefreshesOutsideLoop(t *testing.T) {
+	l := newLoop()
+	txt := &Texts{}
+	l.texts = append(l.texts, txt)
+	running.Store(l)
+	defer running.Store(nil)
+	go l.run()
+	txt.SetText("a")
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		txt.mu.Lock()
+		s := txt.shown
+		txt.mu.Unlock()
+		if s == "a" {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	close(l.stop)
+	<-l.done
+	if txt.shown != "a" {
+		t.Fatalf("shown = %q, want %q", txt.shown, "a")
+	}
+}
