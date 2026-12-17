@@ -487,3 +487,24 @@ Próximos passos:
 6. Pango preguiçoso; queue_draw_area no caret_blink/vulkan_tick.
 7. go-only: ring C→Go ligado ao evq, C bloqueante sem cgo, Windows em Go puro.
 8. README: Pages, Navigate, Use, Async/Do (nunca Sleep em Async), SetFPS, Hover, audio sem placa.
+
+## 2026-12-17 00:22 UTC (execução 23)
+
+Mudou:
+- Benchmarks de Key (keybench_test.go): Key("W") 34 ns e 1 alocação de 8 B (ToLower de maiúscula; minúscula não aloca), Key.Pressed 28 ns, 0 alocações, setKeyLocked 113 ns, 0 alocações.
+- go-only sem avanço nesta execução.
+
+Verificação: go vet, build, test no Linux e cross-compile Windows (mingw) passando. Windows não executado.
+
+Relatório do Testador (xvfb, 4 projetos): build frio 70,9 s, cache 0,1-1 s; binário 4,87 MB (5,13 MB com WebView e Vulkan); RSS ocioso 79 MB; CPU ociosa 0 ticks; com OnFrame a 60 Hz e um Text com Bind ~4,6% de CPU (antes 2,5%). Bugs abertos: Input.OnChange+Navigate perde o foco com digitação lenta; Drag engole o Click de mouseleft; Async roda no loop da UI (Sleep em Async congela os eventos). Gamepad sem dispositivo, transparência sem compositor, Vulkan e WebView ausentes não dão panic (só stderr). Atritos: sem vulkan.Available()/view.Err(), Eval sem retorno, Input sem Styles invisível, sem Focus()/OnSubmit. Não verificado: alfa real, Vulkan/WebView renderizando, gamepad real.
+
+Relatório do Analista: macOS/iOS/Android são stubs sem aviso (falta gate no Start); faltam clipboard, diálogos, DnD, tray, multijanela, acessibilidade, IME, DPI/Scale, atalhos com modificadores, OnKey/OnText, flex, scroll, widgets (Image, Checkbox, Slider, Select), animação. Inconsistências: Close/Minimize/Do/Navigate não encadeiam; Key duplicado em App e Gamepad; Vulkans.Apply vs WebViews.Apply; estilos por string dão panic tardio. Custos: Key por quadro (ToLower+lock), guiInvoke com chan por chamada, refresh geral após cada lote com fmt.Sprint, json.Marshal em View.Send, 1 cgo por comando de áudio/cena/web, closure por nó. Nada corrigido nesta execução.
+
+Próximos passos:
+1. Dirty por Bind + SetText atômico (custo de OnFrame+Bind, ~4,6% a 60 Hz).
+2. Gate de plataforma no Start (macOS/iOS/Android); clipboard e diálogos de arquivo.
+3. Input.OnChange+Navigate sem perder o foco; Drag deixa passar Click; documentar Async no loop da UI.
+4. Key constante resolvida na criação ou lote de teclas; callbacks por índice de slice.
+5. Clip + scroll em Div; flex; Scale/OnScale e FontSize.
+6. vulkan.Available(), Eval com retorno.
+7. go-only: ring C→Go ligado ao evq, C bloqueante sem cgo, Windows em Go puro.
