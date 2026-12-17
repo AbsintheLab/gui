@@ -946,3 +946,22 @@ Próximos passos:
 5. Input Enter/Tab/OnSubmit/Ctrl+A; clip + scroll em Div; wrap de Text; Button com aparência.
 6. Guias: ligar evq a guiKey/guiMouse com atomics; docs de Async/Navigate/Min-Max/Vulkan sem GPU.
 7. go-only: ring C→Go ligado ao evq, C bloqueante sem cgo, Windows em Go puro.
+
+## 2026-12-17 22:22 UTC (execução 45)
+
+Mudou:
+- Sem mudança de código nesta execução (só diário). go-only sem avanço.
+
+Verificação: go vet, go build, go test no Linux e cross-compile Windows (mingw) passando. Windows não executado.
+
+Relatório do Testador (xvfb + xdotool, 5 projetos): build frio 60 s, cache 0,7 s; binário 4,82-4,88 MB; RSS 78-79 MB (86,5 com 3000 Texts + sem barra + transparente); CPU ociosa 1-3 ticks/3 s (6 com 3000 Texts + OnFrame; 56 com Async Every(1ms)). Bugs novos: Async declarado dentro de uma Page nunca roda (asyncTasks montado só no Start, provider.go:67; append em facade.go:299 ignorado) e o Async da primeira página continua após Navigate com estado antigo; OnClick chamado após o Start é ignorado; Every(<=0) e At no passado rodam uma vez; Every(1ms) sem limite mínimo; Navigate sem backpressure; Key.Pressed perde toques curtos (usar Click). Reconfirmados: Async com Sleep trava o loop, SetValue sem OnChange, sem clip/scroll, Start após Close reabre. Docs faltando: Async em Page, quais setters valem após o Start, faixa de Every/At, Click vs Pressed, posição inicial.
+
+Relatório do Analista (só leitura): faltam Instance.Rotate/Scale/MoveTo (campos já existem no C), Light ao vivo (setters só mudam o struct), OnKey/OnResize, OnEnd/Seek de áudio, clipboard, diálogos, OnClose, estilo de texto, flex. Inconsistências: Place com dois sentidos, Camera sem prefixo Set, panic vs erro, guiKey mistura "pad*" com teclas. Custos: Instance/Camera seguram mutex durante o cgo e Camera faz 3 chamadas; engine_instance faz calloc+g_idle_add por chamada (coalescer numa tabela e um idle); mounter.cstring com closure por texto; Key() valida com slices.Contains por chamada; guiMouse com mutex global; vkWaitForFences infinito na thread GTK (vk.c:779); Vulkans.Apply com slices.Contains O(n²). Nada disso corrigido.
+
+Próximos passos:
+1. Async dentro de Page (montar tarefas por página, cancelar ao sair); validar Every/At; documentar setters pós-Start.
+2. Instance/Camera: soltar mutex antes do cgo, Camera em uma chamada, engine_instance coalescido; Rotate/Scale/MoveTo.
+3. vkWaitForFences com timeout fora da thread GTK; vulkan.Available().
+4. Lista suja por elemento + Value[T]; arena de strings; Key com id numérico e atomics.
+5. Input Enter/Tab/OnSubmit; clip + scroll em Div; wrap de Text.
+6. go-only: ring C→Go ligado ao evq, C bloqueante sem cgo, Windows em Go puro.
