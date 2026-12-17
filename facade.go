@@ -301,6 +301,11 @@ func (a *App) Async(fn func()) *AsyncFunc {
 }
 
 func (af *AsyncFunc) Every(d time.Duration) *AsyncFunc {
+	if d <= 0 {
+		af.Ticks = nil
+		return af
+	}
+	d = max(d, time.Millisecond)
 	af.Ticks = &d
 	return af
 }

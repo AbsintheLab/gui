@@ -965,3 +965,24 @@ Próximos passos:
 4. Lista suja por elemento + Value[T]; arena de strings; Key com id numérico e atomics.
 5. Input Enter/Tab/OnSubmit; clip + scroll em Div; wrap de Text.
 6. go-only: ring C→Go ligado ao evq, C bloqueante sem cgo, Windows em Go puro.
+
+## 2026-12-17 23:22 UTC (execução 46)
+
+Mudou:
+- Async.Every(d<=0) não repete (Ticks nil) e Every abaixo de 1 ms sobe para 1 ms (antes Every(1ms) gerava 56 ticks/3 s). Teste TestEveryBounds (async_test.go).
+- go-only sem avanço nesta execução.
+
+Verificação: gofmt, go vet, go build, go test no Linux e cross-compile Windows (mingw) passando. Windows não executado.
+
+Relatório do Testador (xvfb, sem xdotool: apt travou no lock; 5 projetos): build frio 55 s, cache <1 s; binário 4,88 MB (5,55 com vulkan+webview+audio); RSS 79-80 MB (218 MB com 20000 Divs+Texts e strings de 1 MB); CPU ociosa 0 ticks/3 s (21 com OnFrame 60 Hz + Async 500 ms); mount de 20000 nós 10 ms; 100 Navigate em 183 ms; sem vazamento de goroutines. Bugs: Async em Page reconfirmado (roda só no 1º mount, sobre estado antigo); Container sem App/Async/Do; Navigate inexistente falha só no loop com stack de 15 linhas; Style inválido, Display "flex", Page(nil), Async(nil) só dão panic no Start; SetSize(0,0)/SetFPS(-5)/SetVolume(-1) aceitos em silêncio; panic no OnFrame desliga o callback para sempre; Do após Close ainda roda; Vulkan sem GPU não chama OnFrame. Docs faltando: Async em Page, Navigate assíncrono, OnFrame desligado após panic, validação de Style no Start, faixas de SetFPS/SetVolume, Key case-insensitive.
+
+Relatório do Analista (só leitura): hotplug de gamepad, IME básico, Forward/URL do web e deadzone já existem (lacunas antigas fechadas). Faltam clipboard público (GTK já tem em ui.c:447), diálogos, OnKey/OnResize/OnClose, Light ao vivo, Rotate/Scale, vibração, estilo de texto, acessibilidade. Custos: validKey com slices.Contains por Key(name); Hold aloca map; Camera.Position/LookAt/Fov = 3 cgo com mutex preso (sem Camera.Set); Instance.Place/Camera chamam cgo sob lock; Vulkans.Apply O(n²); hit_test linear; Sound.Playing cgo síncrono. Place tem dois sentidos; Camera sem prefixo Set. Corrigido: só Every.
+
+Próximos passos:
+1. Async por Page: engine precisa de engine_async_set (trocar tarefas no Navigate) e cancelar ao sair; Container.App().
+2. Camera.Set atômico, soltar mutex antes do cgo, engine_instances em lote; Rotate/Scale/MoveTo.
+3. Validar Style/Page/Async na criação ou Start() error; erro de Navigate inexistente na hora.
+4. Lista suja por elemento + Value[T]; arena de strings; Key com id numérico e atomics.
+5. Input Enter/Tab/OnSubmit; clip + scroll em Div; clipboard público.
+6. vulkan.Available(); vkWaitForFences com timeout.
+7. go-only: ring C→Go ligado ao evq, C bloqueante sem cgo, Windows em Go puro.
