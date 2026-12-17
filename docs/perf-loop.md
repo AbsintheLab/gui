@@ -634,3 +634,24 @@ Próximos passos:
 5. Clip + scroll em Div; Wrap/WhiteSpace; foco por Tab, Focus(), OnSubmit; Close/Minimize/Maximize encadeáveis.
 6. OnFrame pelo frame clock do GTK; refresh incremental em vez de O(N); ligar mouse/input/web ao evq.
 7. go-only: ring C→Go ligado ao evq, C bloqueante sem cgo, Windows em Go puro.
+
+## 2026-12-17 07:22 UTC (execução 30)
+
+Mudou:
+- Race em Texts/Buttons.SetText corrigida: mutex por nó, usado por SetText, Texts.current e refresh. Teste TestSetTextRace (go test -race). Escrita direta no campo exportado Text continua sem lock.
+- go-only sem avanço nesta execução.
+
+Verificação: gofmt, go vet, go build, go test no Linux e cross-compile Windows (mingw) passando. Windows não executado.
+
+Relatório do Testador (xvfb + XTest): build frio 57-62 s; binário 4,8-4,9 MB; RSS 79 MB (125-137 MB com 2 páginas de 20 mil Texts); CPU ociosa 0 sem OnFrame, ~2% com OnFrame vazio e 0 nós, ~7% com 20 mil nós (refresh O(N) por quadro); montagem de 20 mil Texts ~0,4 s de CPU; digitar ~2 ms por tecla. Funcionou: digitação UTF-8/emoji/Backspace, Scroll, Navigate/Back com 20 mil nós, audio.Load com erro em arquivo inexistente/inválido, Close duplo. Bugs: Div com Height não corta nem rola; Texts irmãos colam sem espaço; ruído ALSA/JACK no stderr sem placa; SetVolume sem validação; Enter/Tab/Backspace em Input geram Key (README diz que não); Input e Button sem aparência padrão; Gamepad(i) fora de 0-3 dá panic. Não coberto: WebKitGTK, Vulkan real, evdev, áudio audível.
+
+Relatório do Analista: confirmou race (corrigida agora), comandos descartados antes do motor rodar (engine_set_root, engine_view_apply, engine_instance, set_camera, web, window_command, mouse_lock), mounter com ~3 alocações por nó, engine_set_texts com malloc por lote, refresh O(N), Bind com reflect+Sprint, paste bloqueante. Novas lacunas: Async/Every/At sem context nem Stop, sem Enabled, Tooltip, diálogos, tema, OnResize/Size; Instance.Remove não encadeia; Panic como único canal de erro.
+
+Próximos passos:
+1. Lista suja no refresh e OnFrame (CPU ociosa O(alterados)).
+2. Fila de comandos pendentes antes do motor rodar (Go), esvaziada no start.
+3. Arena de strings no mounter e buffer reutilizável em engine_set_texts.
+4. Clip + scroll em Div; coluna/bloco por padrão para Text; aparência padrão de Input/Button; OnSubmit/Tab.
+5. Stop/context em Async/Every/At; Enabled; validar volume; Gamepad fora da faixa sem panic; silenciar ALSA/JACK.
+6. Bind[T] genérico; clean em uma passada.
+7. go-only: ring C→Go ligado ao evq, C bloqueante sem cgo, Windows em Go puro.

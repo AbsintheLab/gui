@@ -99,6 +99,7 @@ type Buttons struct {
 	Text  string
 	fn    func()
 	Style Styles
+	mu    sync.Mutex
 	shown string
 	id    uintptr
 }
@@ -117,6 +118,7 @@ type Inputs struct {
 type Texts struct {
 	Text  string
 	Style Styles
+	mu    sync.Mutex
 	read  func() (string, bool)
 	shown string
 	id    uintptr
@@ -419,7 +421,9 @@ func (c *children) Button(style *Styles) *Buttons {
 }
 
 func (b *Buttons) SetText(text string) *Buttons {
+	b.mu.Lock()
 	b.Text = text
+	b.mu.Unlock()
 	return b
 }
 
@@ -567,7 +571,9 @@ func (c *children) Text(style *Styles) *Texts {
 }
 
 func (t *Texts) SetText(text string) *Texts {
+	t.mu.Lock()
 	t.Text = text
+	t.mu.Unlock()
 	return t
 }
 
@@ -677,6 +683,8 @@ func watch[T comparable](p *T, format func(T) string) func() (string, bool) {
 }
 
 func (t *Texts) current() (string, bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
 	s, changed := t.Text, t.Text != t.shown
 	if t.read != nil {
 		s, changed = t.read()

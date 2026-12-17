@@ -169,9 +169,12 @@ func (l *loop) refresh() {
 		}
 	}
 	for _, t := range l.buttons {
-		if t.Text != t.shown {
-			t.shown = t.Text
-			b = appendRecord(b, uint64(t.id), t.Text)
+		t.mu.Lock()
+		s, changed := t.Text, t.Text != t.shown
+		t.shown = s
+		t.mu.Unlock()
+		if changed {
+			b = appendRecord(b, uint64(t.id), s)
 		}
 	}
 	for _, in := range l.inputs {
