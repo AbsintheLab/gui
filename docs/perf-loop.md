@@ -924,3 +924,25 @@ Próximos passos:
 4. Async fora da thread do loop (ou documentar); Start após Close; docs de Min/Max e validação de Style.
 5. Input Enter/Tab/OnSubmit; clip + scroll em Div; vulkan.Available().
 6. go-only: ring C→Go ligado ao evq, C bloqueante sem cgo, Windows em Go puro.
+
+## 2026-12-17 21:22 UTC (execução 44)
+
+Mudou:
+- web: normalizeURL deixa mailto: e tel: intactos (antes viravam https://mailto:...). javascript: continua sem exceção, de propósito. Teste adicionado.
+- Medido, sem mudança: Refresh sem alteração 16 µs/1000 Texts (0 alocações); com alteração 40 µs/1000 (~1 alocação por Text, do strconv); parseColor 17-43 ns (só "White" com maiúscula aloca, ToLower). Esses caminhos já estão perto do piso; o ganho real continua sendo a lista suja (precisa de Value[T]).
+- go-only sem avanço nesta execução.
+
+Verificação: gofmt, go vet, go build, go test no Linux e cross-compile Windows (mingw) passando. Windows não executado.
+
+Relatório do Testador (xvfb + xdotool, 5+ projetos): build frio 62 s, cache 0,7 s; binário 4,87 MB (5,53 com audio+vulkan); RSS 78-79 MB (90 com 5000 Buttons); CPU ociosa 0 (5 ticks/5 s com OnFrame 60 Hz); 40 ciclos Navigate/Back sem crescimento de RSS. Bugs novos: Vulkan sem GPU não chama o OnFrame do Vulkan (sem vulkan.Available()); Text sem wrap/elipse; ruído JACK além de ALSA no audio.Load; Sound.Playing() true sem dispositivo; SetVolume(500) com clamp silencioso; Input com PaddingTop/MarginTop parece colado (não confirmado); inline alinha pela base do elemento alto (sem doc). Reconfirmados: Div sem clip/scroll, Button sem aparência, Tab/Ctrl+A no Input, SetValue("") sem OnChange.
+
+Relatório do Analista (só leitura): falta em Instance rotação/escala (C já tem os campos), parar/velocidade de animação, câmera ortográfica, cor de luz, picking; áudio de []byte/embed, Seek, OnEnd; WebView Eval com retorno, OnLoad, CanGoBack; gamepad sem vibração; texto sem wrap; sem imagem/checkbox/slider. Inconsistências: Place com dois significados (Model vs Instance); setters OnClick/SetPlaceholder/Style só valem no mount; campos exportados Text lidos sem lock; Camera sem prefixo Set. Custos: vkWaitForFences infinito na thread GTK (vk.c:779); cgo com mutex preso em Instance/Camera/View; audio_load abre o arquivo duas vezes (probe); spinlock preso durante seek; sizeof(Element)=472 B sem union; ui_set_text relayouta a árvore inteira; hit_test linear com cairo_in_fill; g_idle_add de set_texts sem coalescer. Corrigido: só normalizeURL. O resto ficou.
+
+Próximos passos:
+1. Instance: rotação/escala/MoveTo, parar e velocidade de animação (C já suporta).
+2. Soltar mutex antes de cgo em Instance/Camera/View; audio_load sem probe duplo.
+3. vkWaitForFences com timeout fora da thread GTK; vulkan.Available().
+4. Lista suja por elemento + Value[T]; arena de strings; Element com union.
+5. Input Enter/Tab/OnSubmit/Ctrl+A; clip + scroll em Div; wrap de Text; Button com aparência.
+6. Guias: ligar evq a guiKey/guiMouse com atomics; docs de Async/Navigate/Min-Max/Vulkan sem GPU.
+7. go-only: ring C→Go ligado ao evq, C bloqueante sem cgo, Windows em Go puro.
