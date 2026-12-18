@@ -39,6 +39,8 @@ func TestNormalizeURL(t *testing.T) {
 		"ABOUT:blank":                "ABOUT:blank",
 		"data:text/html,<p>x</p>":    "data:text/html,<p>x</p>",
 		"file:///C:/x.html":          "file:///C:/x.html",
+		"mailto:a@b.com":             "mailto:a@b.com",
+		"tel:+5511":                  "tel:+5511",
 		"blob:https://a/b":           "blob:https://a/b",
 		"exemplo.com:8443":           "https://exemplo.com:8443",
 		"ftp://exemplo.com/x":        "ftp://exemplo.com/x",

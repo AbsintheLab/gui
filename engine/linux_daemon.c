@@ -14,10 +14,9 @@
 #include "engine/linux/ui.c"
 
 typedef struct {
-    uintptr_t id;
-    size_t    len;
-    char      text[];
-} TextUpdate;
+    size_t size;
+    char   records[];
+} TextBatch;
 
 typedef struct {
     uint64_t id;
@@ -44,6 +43,7 @@ static AsyncScheduler *page_async; // the shown page's tasks; main thread only
 // Pointer lock state; main thread only.
 static GtkWidget *engine_area;
 static bool       mouse_locked;
+static bool       mouse_wanted;
 static bool       mouse_have_last;
 static double     mouse_last_x;
 static double     mouse_last_y;
@@ -191,12 +191,28 @@ static gboolean on_mouse_lock(gpointer data) {
     return G_SOURCE_REMOVE;
 }
 
-static gboolean on_set_text(gpointer data) {
-    TextUpdate *u = data;
+static gboolean on_set_texts(gpointer data) {
+    TextBatch *b = data;
     if (engine_ui) {
-        ui_set_text(engine_ui, u->id, u->text, u->len);
+        size_t at = 0;
+        while (at + 16 <= b->size) {
+            uint64_t id, len;
+            memcpy(&id, b->records + at, 8);
+            memcpy(&len, b->records + at + 8, 8);
+            at += 16;
+            if (len > b->size - at) {
+                break;
+            }
+            if (id >> 63) {
+                ui_set_input(engine_ui, (uintptr_t)(id & INT64_MAX), b->records + at, (size_t)len);
+            } else {
+                ui_set_text(engine_ui, id, b->records + at, (size_t)len);
+            }
+            at += (size_t)len;
+        }
+        gtk_widget_queue_draw(engine_ui->widget);
     }
-    free(u);
+    free(b);
     return G_SOURCE_REMOVE;
 }
 
@@ -359,13 +375,10 @@ static gboolean on_motion(GtkWidget *w, GdkEventMotion *e, gpointer data) {
         }
         return TRUE;
     }
-    if (mouse_have_last) {
-        engine_mouse(GUI_MOUSE_MOVE, e->x - mouse_last_x, e->y - mouse_last_y);
-    }
+    if (mouse_wanted) engine_mouse_motion(mouse_have_last ? e->x - mouse_last_x : 0, mouse_have_last ? e->y - mouse_last_y : 0, e->x, e->y);
     mouse_last_x = e->x;
     mouse_last_y = e->y;
     mouse_have_last = true;
-    engine_mouse(GUI_MOUSE_POSITION, e->x, e->y);
     int edge = resize_edge(w, e->x, e->y);
     if (edge < 0) {
         ui_mouse_move(data, (float)e->x, (float)e->y);
@@ -382,6 +395,13 @@ static gboolean on_scroll(GtkWidget *w, GdkEventScroll *e, gpointer data) {
     case GDK_SCROLL_DOWN:  engine_mouse(GUI_MOUSE_SCROLL, 0, 1); break;
     case GDK_SCROLL_LEFT:  engine_mouse(GUI_MOUSE_SCROLL, -1, 0); break;
     case GDK_SCROLL_RIGHT: engine_mouse(GUI_MOUSE_SCROLL, 1, 0); break;
+    case GDK_SCROLL_SMOOTH: {
+        double dx = 0, dy = 0;
+        if (gdk_event_get_scroll_deltas((GdkEvent *)e, &dx, &dy) && (dx != 0 || dy != 0)) {
+            engine_mouse(GUI_MOUSE_SCROLL, dx, dy);
+        }
+        break;
+    }
     default:               return FALSE;
     }
     return TRUE;
@@ -435,6 +455,13 @@ static const char *key_name(GtkWidget *w, GdkEventKey *e, char buf[8]) {
     case GDK_KEY_End: case GDK_KEY_KP_End:             return "end";
     case GDK_KEY_Page_Up: case GDK_KEY_KP_Page_Up:     return "pageup";
     case GDK_KEY_Page_Down: case GDK_KEY_KP_Page_Down: return "pagedown";
+    case GDK_KEY_Caps_Lock:                         return "capslock";
+    case GDK_KEY_Num_Lock:                          return "numlock";
+    case GDK_KEY_Scroll_Lock:                       return "scrolllock";
+    case GDK_KEY_Super_L: case GDK_KEY_Super_R:     return "super";
+    case GDK_KEY_Menu:                              return "menu";
+    case GDK_KEY_Print:                             return "print";
+    case GDK_KEY_Pause:                             return "pause";
     case GDK_KEY_dead_acute:                        return "\u00b4";
     case GDK_KEY_dead_grave:                        return "`";
     case GDK_KEY_dead_tilde:                        return "~";
@@ -533,6 +560,7 @@ void engine_start(App *app) {
         gdk_set_allowed_backends("x11,*");
     }
     mouse_locked = false;
+    mouse_wanted = app->pointer_lock;
     mouse_have_last = false;
     if (!gtk_init_check(NULL, NULL)) {
         fprintf(stderr, "gui: gtk_init falhou (sem display? confira DISPLAY ou WAYLAND_DISPLAY)\n");
@@ -578,7 +606,7 @@ void engine_start(App *app) {
     gtk_widget_set_can_focus(area, TRUE);
     gtk_widget_add_events(area, GDK_BUTTON_PRESS_MASK | GDK_BUTTON_RELEASE_MASK | GDK_POINTER_MOTION_MASK |
                                 GDK_LEAVE_NOTIFY_MASK | GDK_KEY_PRESS_MASK | GDK_KEY_RELEASE_MASK |
-                                GDK_FOCUS_CHANGE_MASK | GDK_SCROLL_MASK);
+                                GDK_FOCUS_CHANGE_MASK | GDK_SCROLL_MASK | GDK_SMOOTH_SCROLL_MASK);
     gtk_container_add(GTK_CONTAINER(window), area);
 
     // An opaque window keeps the theme background, so it must not clear it to the app color.
@@ -649,26 +677,23 @@ void engine_start(App *app) {
     page_async = NULL;
 }
 
-void engine_set_text(uintptr_t id, const char *text, size_t len) {
-    TextUpdate *u = malloc(sizeof(*u) + len);
-    if (!u) {
+void engine_set_texts(const char *records, size_t size) {
+    TextBatch *b = malloc(sizeof(*b) + size);
+    if (!b) {
         return;
     }
-    u->id = id;
-    u->len = len;
-    if (len > 0) {
-        memcpy(u->text, text, len);
-    }
+    b->size = size;
+    memcpy(b->records, records, size);
 
     pthread_mutex_lock(&engine_lock);
     bool running = engine_running;
     if (running) {
-        g_idle_add(on_set_text, u);
+        g_idle_add(on_set_texts, b);
     }
     pthread_mutex_unlock(&engine_lock);
 
     if (!running) {
-        free(u);
+        free(b);
     }
 }
 

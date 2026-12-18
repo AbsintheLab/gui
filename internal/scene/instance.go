@@ -37,9 +37,13 @@ func (m *Model) Place(x, y, z float32) *Instance {
 // Place moves the instance to x, y, z.
 func (i *Instance) Place(x, y, z float32) *Instance {
 	i.mu.Lock()
-	i.position = [3]float32{x, y, z}
-	i.mu.Unlock()
-	i.send(C.INSTANCE_PLACE)
+	pos := [3]float32{x, y, z}
+	if i.position == pos {
+		i.mu.Unlock()
+		return i
+	}
+	i.position = pos
+	i.sendLocked(C.INSTANCE_PLACE)
 	return i
 }
 
@@ -52,8 +56,7 @@ func (i *Instance) PlayAnimation(name string) *Instance {
 	}
 	i.mu.Lock()
 	i.animation = int32(idx)
-	i.mu.Unlock()
-	i.send(C.INSTANCE_PLAY)
+	i.sendLocked(C.INSTANCE_PLAY)
 	return i
 }
 
@@ -61,18 +64,15 @@ func (i *Instance) PlayAnimation(name string) *Instance {
 func (i *Instance) Remove() {
 	i.mu.Lock()
 	i.removed = true
-	i.mu.Unlock()
-	i.send(C.INSTANCE_REMOVE)
+	i.sendLocked(C.INSTANCE_REMOVE)
 }
 
-func (i *Instance) send(op int32) {
-	if OnInstance == nil {
+func (i *Instance) sendLocked(op int32) {
+	defer i.mu.Unlock()
+	if OnInstance == nil || (i.removed && op != C.INSTANCE_REMOVE) {
 		return
 	}
-	i.mu.Lock()
-	pos, anim := i.position, i.animation
-	i.mu.Unlock()
-	OnInstance(i.id, op, pos, anim)
+	OnInstance(i.id, op, i.position, i.animation)
 }
 
 func (*Instance) sceneObject() {}
@@ -86,4 +86,46 @@ func Restore(objects []Object) {
 			i.mu.Unlock()
 		}
 	}
+}
+
+// Live drops the removed instances from objects in place.
+func Live(objects []Object) []Object {
+	out := objects[:0]
+	for _, o := range objects {
+		if i, ok := o.(*Instance); ok {
+			i.mu.Lock()
+			gone := i.removed
+			i.mu.Unlock()
+			if gone {
+				continue
+			}
+		}
+		out = append(out, o)
+	}
+	clear(objects[len(out):])
+	return out
+}
+
+func Compact(objects []Object) []Object {
+	out := objects[:0:0]
+	for _, o := range objects {
+		switch v := o.(type) {
+		case nil:
+			continue
+		case *Instance:
+			if v == nil {
+				continue
+			}
+		case *Camera:
+			if v == nil {
+				continue
+			}
+		case *Light:
+			if v == nil {
+				continue
+			}
+		}
+		out = append(out, o)
+	}
+	return out
 }

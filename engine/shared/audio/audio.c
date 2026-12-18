@@ -11,16 +11,27 @@ static ma_spinlock audio_lock;
 static ma_sound  **audio_sounds;
 static size_t      audio_sounds_len;
 
+static ma_spinlock audio_start_lock;
+static const char *audio_start_err;
+static float audio_master = 1.0f;
+static bool  audio_running;
+
 static const char *audio_start(void) {
-    if (audio_started) {
-        return NULL;
+    ma_spinlock_lock(&audio_start_lock);
+    if (!audio_started && !audio_start_err) {
+        ma_engine_config cfg = ma_engine_config_init();
+        cfg.noAutoStart = MA_TRUE;
+        ma_result r = ma_engine_init(&cfg, &audio_engine);
+        if (r == MA_SUCCESS) {
+            audio_started = true;
+            ma_engine_set_volume(&audio_engine, audio_master);
+        } else {
+            audio_start_err = ma_result_description(r);
+        }
     }
-    ma_result r = ma_engine_init(NULL, &audio_engine);
-    if (r != MA_SUCCESS) {
-        return ma_result_description(r);
-    }
-    audio_started = true;
-    return NULL;
+    const char *err = audio_start_err;
+    ma_spinlock_unlock(&audio_start_lock);
+    return err;
 }
 
 static bool audio_store(uint64_t id, ma_sound *s) {
@@ -47,11 +58,28 @@ static bool audio_store(uint64_t id, ma_sound *s) {
     return ok;
 }
 
-bool audio_load(uint64_t id, const char *path, size_t path_len, bool stream, const char **error) {
-    *error = audio_start();
-    if (*error) {
-        return false;
+static ma_result audio_probe(const char *name) {
+    ma_decoder d;
+    ma_result r;
+#ifdef _WIN32
+    int n = MultiByteToWideChar(CP_UTF8, 0, name, -1, NULL, 0);
+    wchar_t *wide = n > 0 ? malloc((size_t)n * sizeof(wchar_t)) : NULL;
+    if (!wide) {
+        return MA_INVALID_ARGS;
     }
+    MultiByteToWideChar(CP_UTF8, 0, name, -1, wide, n);
+    r = ma_decoder_init_file_w(wide, NULL, &d);
+    free(wide);
+#else
+    r = ma_decoder_init_file(name, NULL, &d);
+#endif
+    if (r == MA_SUCCESS) {
+        ma_decoder_uninit(&d);
+    }
+    return r;
+}
+
+bool audio_load(uint64_t id, const char *path, size_t path_len, bool stream, const char **error) {
     char *name = malloc(path_len + 1);
     ma_sound *s = malloc(sizeof(*s));
     if (!name || !s) {
@@ -63,8 +91,22 @@ bool audio_load(uint64_t id, const char *path, size_t path_len, bool stream, con
     memcpy(name, path, path_len);
     name[path_len] = '\0';
 
+    ma_result r = audio_probe(name);
+    if (r == MA_SUCCESS) {
+        *error = audio_start();
+        if (*error) {
+            free(name);
+            free(s);
+            return false;
+        }
+    } else {
+        free(name);
+        free(s);
+        *error = ma_result_description(r);
+        return false;
+    }
+
     ma_uint32 flags = MA_SOUND_FLAG_NO_SPATIALIZATION | (stream ? MA_SOUND_FLAG_STREAM : MA_SOUND_FLAG_DECODE);
-    ma_result r;
 #ifdef _WIN32
     int n = MultiByteToWideChar(CP_UTF8, 0, name, -1, NULL, 0);
     wchar_t *wide = n > 0 ? malloc((size_t)n * sizeof(wchar_t)) : NULL;
@@ -95,12 +137,18 @@ bool audio_load(uint64_t id, const char *path, size_t path_len, bool stream, con
 
 void audio_command(uint64_t id, int32_t op, float value) {
     if (id == 0) {
-        if (op == AUDIO_VOLUME && audio_start() == NULL) {
-            ma_engine_set_volume(&audio_engine, value);
+        if (op == AUDIO_VOLUME) {
+            ma_spinlock_lock(&audio_start_lock);
+            audio_master = value;
+            if (audio_started) {
+                ma_engine_set_volume(&audio_engine, value);
+            }
+            ma_spinlock_unlock(&audio_start_lock);
         }
         return;
     }
     ma_sound *closed = NULL;
+    bool start = false;
     ma_spinlock_lock(&audio_lock);
     ma_sound *s = id < audio_sounds_len ? audio_sounds[id] : NULL;
     if (s) {
@@ -108,9 +156,11 @@ void audio_command(uint64_t id, int32_t op, float value) {
         case AUDIO_PLAY:
             ma_sound_seek_to_pcm_frame(s, 0);
             ma_sound_start(s);
+            start = !audio_running;
             break;
         case AUDIO_RESUME:
             ma_sound_start(s);
+            start = !audio_running;
             break;
         case AUDIO_PAUSE:
             ma_sound_stop(s);
@@ -131,7 +181,13 @@ void audio_command(uint64_t id, int32_t op, float value) {
             break;
         }
     }
+    if (start) {
+        audio_running = true;
+    }
     ma_spinlock_unlock(&audio_lock);
+    if (start) {
+        ma_engine_start(&audio_engine);
+    }
     if (closed) {
         ma_sound_uninit(closed);
         free(closed);

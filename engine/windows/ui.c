@@ -1557,7 +1557,7 @@ void ui_cancel_press(Ui *ui) {
 }
 
 void ui_set_text(Ui *ui, uintptr_t id, const wchar_t *text, size_t len) {
-    if (id >= ui->nodes_len || ui->nodes[id].kind != ELEMENT_TEXT) {
+    if (id >= ui->nodes_len || (ui->nodes[id].kind != ELEMENT_TEXT && ui->nodes[id].kind != ELEMENT_BUTTON)) {
         return;
     }
     Node *n = &ui->nodes[id];
@@ -1569,6 +1569,22 @@ void ui_set_text(Ui *ui, uintptr_t id, const wchar_t *text, size_t len) {
     } else {
         shape_node(ui, n);
     }
+    InvalidateRect(ui->hwnd, NULL, FALSE);
+}
+
+void ui_set_input(Ui *ui, uintptr_t id, const wchar_t *text, size_t len) {
+    if (id >= ui->nodes_len || ui->nodes[id].kind != ELEMENT_INPUT) {
+        return;
+    }
+    Node *n = &ui->nodes[id];
+    n->value_len = 0;
+    if (input_reserve(n, len)) {
+        memcpy(n->value, text, len * sizeof(wchar_t));
+        n->value_len = len;
+    }
+    n->caret = n->value_len;
+    input_relayout(ui, n);
+    ui->dirty = true;
     InvalidateRect(ui->hwnd, NULL, FALSE);
 }
 

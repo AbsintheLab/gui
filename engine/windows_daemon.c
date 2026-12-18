@@ -73,6 +73,7 @@ static HWND volatile engine_window;
 
 // Pointer lock state; UI thread only.
 static bool mouse_locked;
+static bool mouse_wanted;
 static bool mouse_have_last;
 static int  mouse_last_x;
 static int  mouse_last_y;
@@ -314,6 +315,13 @@ static const char *key_name(WPARAM vk, char buf[8]) {
     case VK_END:     return "end";
     case VK_PRIOR:   return "pageup";
     case VK_NEXT:    return "pagedown";
+    case VK_CAPITAL: return "capslock";
+    case VK_NUMLOCK: return "numlock";
+    case VK_SCROLL:  return "scrolllock";
+    case VK_LWIN: case VK_RWIN: return "super";
+    case VK_APPS:    return "menu";
+    case VK_SNAPSHOT: return "print";
+    case VK_PAUSE:   return "pause";
     }
     if ((vk >= 'A' && vk <= 'Z') || (vk >= '0' && vk <= '9')) {
         buf[0] = (char)(vk >= 'A' ? vk - 'A' + 'a' : vk);
@@ -420,7 +428,11 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_GUI_SET_TEXT: {
         TextUpdate *u = (TextUpdate *)lp;
         if (w && w->ui) {
-            ui_set_text(w->ui, u->id, u->text, u->len);
+            if (u->id >> 63) {
+                ui_set_input(w->ui, (uintptr_t)(u->id & INT64_MAX), u->text, u->len);
+            } else {
+                ui_set_text(w->ui, u->id, u->text, u->len);
+            }
         }
         free(u);
         return 0;
@@ -573,14 +585,11 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             return 0; // raw input reports locked movement
         }
         int x = (short)LOWORD(lp), y = (short)HIWORD(lp);
-        if (mouse_have_last) {
-            engine_mouse(GUI_MOUSE_MOVE, x - mouse_last_x, y - mouse_last_y);
-        }
+        double scale = (double)BASE_DPI / window_dpi(hwnd);
+        if (mouse_wanted) engine_mouse_motion(mouse_have_last ? x - mouse_last_x : 0, mouse_have_last ? y - mouse_last_y : 0, x * scale, y * scale);
         mouse_last_x = x;
         mouse_last_y = y;
         mouse_have_last = true;
-        double scale = (double)BASE_DPI / window_dpi(hwnd);
-        engine_mouse(GUI_MOUSE_POSITION, x * scale, y * scale);
         ui_mouse_move(w->ui, x, y);
         return 0;
     }
@@ -705,6 +714,7 @@ static void report_error(const char *what) {
 void engine_start(App *app) {
     dpi_init();
     mouse_locked = false;
+    mouse_wanted = app->pointer_lock;
     mouse_have_last = false;
 
     Window win = {
@@ -835,6 +845,21 @@ void engine_set_text(uintptr_t id, const char *text, size_t len) {
     }
     if (!PostMessageW(hwnd, WM_GUI_SET_TEXT, 0, (LPARAM)u)) {
         free(u);
+    }
+}
+
+void engine_set_texts(const char *records, size_t size) {
+    size_t at = 0;
+    while (at + 16 <= size) {
+        uint64_t id, len;
+        memcpy(&id, records + at, 8);
+        memcpy(&len, records + at + 8, 8);
+        at += 16;
+        if (len > size - at) {
+            break;
+        }
+        engine_set_text((uintptr_t)id, records + at, (size_t)len);
+        at += (size_t)len;
     }
 }
 

@@ -44,33 +44,47 @@ func NewCamera() *Camera {
 // Position places the camera. Without it the camera frames all models automatically.
 func (c *Camera) Position(x, y, z float32) *Camera {
 	c.mu.Lock()
-	c.position = [3]float32{x, y, z}
+	pos := [3]float32{x, y, z}
+	same := c.hasPosition && c.position == pos
+	c.position = pos
 	c.hasPosition = true
-	c.send()
+	if !same {
+		c.changedLocked()
+	}
+	c.mu.Unlock()
 	return c
 }
 
 // LookAt points the camera. Without it the camera looks at the center of the models.
 func (c *Camera) LookAt(x, y, z float32) *Camera {
 	c.mu.Lock()
-	c.target = [3]float32{x, y, z}
+	t := [3]float32{x, y, z}
+	same := c.hasTarget && c.target == t
+	c.target = t
 	c.hasTarget = true
-	c.send()
+	if !same {
+		c.changedLocked()
+	}
+	c.mu.Unlock()
 	return c
 }
 
 // Fov sets the vertical field of view in degrees (default 45).
 func (c *Camera) Fov(degrees float32) *Camera {
 	c.mu.Lock()
+	same := c.fov == degrees
 	c.fov = degrees
-	c.send()
+	if !same {
+		c.changedLocked()
+	}
+	c.mu.Unlock()
 	return c
 }
 
 func (c *Camera) fill(sc *C.SceneCamera) {
 	c.mu.Lock()
-	c.fillLocked(sc)
-	c.mu.Unlock()
+	defer c.mu.Unlock()
+	c.fillLocked(sc)
 }
 
 func (c *Camera) fillLocked(sc *C.SceneCamera) {
@@ -83,13 +97,10 @@ func (c *Camera) fillLocked(sc *C.SceneCamera) {
 	sc.fov = C.float(c.fov)
 }
 
-// send copies the camera, unlocks c.mu (which the caller holds) and tells the engine,
-// so the engine call runs without the lock and the copy matches the change just made.
-func (c *Camera) send() {
-	var sc C.SceneCamera
-	c.fillLocked(&sc)
-	c.mu.Unlock()
-	if OnCamera != nil {
+func (c *Camera) changedLocked() {
+	if OnCamera != nil {
+		var sc C.SceneCamera
+		c.fillLocked(&sc)
 		OnCamera(c.id, unsafe.Pointer(&sc))
 	}
 }
@@ -97,6 +108,7 @@ func (c *Camera) send() {
 func (*Camera) sceneObject() {}
 
 type Light struct {
+	mu        sync.Mutex
 	position  [3]float32
 	intensity float32
 }
@@ -106,13 +118,17 @@ func NewLight() *Light {
 }
 
 func (l *Light) Position(x, y, z float32) *Light {
+	l.mu.Lock()
 	l.position = [3]float32{x, y, z}
+	l.mu.Unlock()
 	return l
 }
 
 // Intensity is a percentage: 100 is normal brightness, 50 half, 200 double.
 func (l *Light) Intensity(percent float32) *Light {
+	l.mu.Lock()
 	l.intensity = percent
+	l.mu.Unlock()
 	return l
 }
 
@@ -144,10 +160,12 @@ func Mount(dst unsafe.Pointer, objects []Object) (release func()) {
 	if len(lights) > 0 {
 		arr := unsafe.Slice((*C.SceneLight)(C.calloc(C.size_t(len(lights)), C.size_t(unsafe.Sizeof(C.SceneLight{})))), len(lights))
 		for i, l := range lights {
+			l.mu.Lock()
 			for k := range 3 {
 				arr[i].position[k] = C.float(l.position[k])
 			}
 			arr[i].intensity = C.float(l.intensity)
+			l.mu.Unlock()
 		}
 		s.lights, s.lights_len = &arr[0], C.size_t(len(lights))
 	}

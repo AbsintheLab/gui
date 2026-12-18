@@ -46,15 +46,22 @@ func SetVolume(percent float32) error {
 	}
 	startMu.Lock()
 	defer startMu.Unlock()
-	OnCommand(0, OpVolume, percent/100)
+	OnCommand(0, OpVolume, percent/100)
+	return nil
+}
+
+func checkVolume(percent float32) error {
+	if !(percent >= 0 && percent <= math.MaxFloat32) {
+		return fmt.Errorf("audio: SetVolume(%v): use um número finito >= 0", percent)
+	}
 	return nil
 }
 
-func checkVolume(percent float32) error {
-	if !(percent >= 0 && percent <= math.MaxFloat32) {
-		return fmt.Errorf("audio: SetVolume(%v): use um número finito >= 0", percent)
+func clampVolume(percent float32) float32 {
+	if percent != percent {
+		return 0
 	}
-	return nil
+	return min(max(percent, 0), 1000) / 100
 }
 
 // Sound is a loaded file. Keep it and Close it when done.
@@ -88,7 +95,7 @@ func load(path string, stream bool) (*Sound, error) {
 }
 
 func (s *Sound) command(op int32, value float32) *Sound {
-	if OnCommand != nil {
+	if s != nil && OnCommand != nil {
 		OnCommand(s.id, op, value)
 	}
 	return s
@@ -124,15 +131,15 @@ func (s *Sound) SetLoop(loop bool) *Sound {
 // SetVolume sets this sound's volume in percent: 100 is normal, 0 is silent.
 // NaN, infinities and negative values panic.
 func (s *Sound) SetVolume(percent float32) *Sound {
-	if err := checkVolume(percent); err != nil {
-		panic(err.Error())
-	}
-	return s.command(OpVolume, percent/100)
+	if err := checkVolume(percent); err != nil {
+		panic(err.Error())
+	}
+	return s.command(OpVolume, percent/100)
 }
 
 // Playing reports whether the sound is playing right now.
 func (s *Sound) Playing() bool {
-	return OnPlaying != nil && OnPlaying(s.id)
+	return s != nil && OnPlaying != nil && OnPlaying(s.id)
 }
 
 // Close stops the sound and frees it.

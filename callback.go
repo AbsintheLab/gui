@@ -1,11 +1,15 @@
 package gui
 
 /*
+#include <string.h>
 #include "types/app.h"
 */
 import "C"
 import (
+	"encoding/binary"
 	"fmt"
+	"os"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"sync"
@@ -18,11 +22,19 @@ import (
 	"github.com/AbsintheLab/gui/internal/web"
 )
 
-var callbacks = struct {
+const (
+	cbChunkBits = 10
+	cbChunkSize = 1 << cbChunkBits
+	cbChunks    = 1 << 14
+)
+
+type cbChunk [cbChunkSize]atomic.Pointer[any]
+
+var callbacks struct {
 	sync.Mutex
-	next uintptr
-	fns  map[uintptr]any
-}{fns: map[uintptr]any{}}
+	next   uintptr
+	chunks [cbChunks]atomic.Pointer[cbChunk]
+}
 
 func registerCallback(fn func()) C.uintptr_t {
 	if fn == nil {
@@ -35,29 +47,56 @@ func register(v any) C.uintptr_t {
 	callbacks.Lock()
 	defer callbacks.Unlock()
 	callbacks.next++
-	callbacks.fns[callbacks.next] = v
-	return C.uintptr_t(callbacks.next)
+	id := callbacks.next
+	hi := id >> cbChunkBits
+	if hi >= cbChunks {
+		panic("gui: callback table full")
+	}
+	c := callbacks.chunks[hi].Load()
+	if c == nil {
+		c = new(cbChunk)
+		callbacks.chunks[hi].Store(c)
+	}
+	c[id&(cbChunkSize-1)].Store(&v)
+	return C.uintptr_t(id)
 }
 
 func unregisterCallback(id C.uintptr_t) {
-	callbacks.Lock()
-	delete(callbacks.fns, uintptr(id))
-	callbacks.Unlock()
+	hi := uintptr(id) >> cbChunkBits
+	if hi >= cbChunks {
+		return
+	}
+	if c := callbacks.chunks[hi].Load(); c != nil {
+		c[uintptr(id)&(cbChunkSize-1)].Store(nil)
+	}
 }
 
 func lookup(id C.uintptr_t) any {
-	callbacks.Lock()
-	defer callbacks.Unlock()
-	return callbacks.fns[uintptr(id)]
+	hi := uintptr(id) >> cbChunkBits
+	if hi >= cbChunks {
+		return nil
+	}
+	c := callbacks.chunks[hi].Load()
+	if c == nil {
+		return nil
+	}
+	if p := c[uintptr(id)&(cbChunkSize-1)].Load(); p != nil {
+		return *p
+	}
+	return nil
 }
 
 type loop struct {
-	mu    sync.Mutex
-	queue []func()
-	wake  chan struct{}
-	stop  chan struct{}
-	done  chan struct{}
-	texts []*Texts
+	mu      sync.Mutex
+	queue   []func()
+	wake    chan struct{}
+	stop    chan struct{}
+	done    chan struct{}
+	texts   []*Texts
+	buttons []*Buttons
+	inputs  []*Inputs
+	batch   []byte
+	dirty   atomic.Bool
 }
 
 var running atomic.Pointer[loop]
@@ -76,6 +115,20 @@ func (l *loop) post(fn func()) {
 	}
 }
 
+func (l *loop) kick() {
+	l.dirty.Store(true)
+	select {
+	case l.wake <- struct{}{}:
+	default:
+	}
+}
+
+func kick() {
+	if l := running.Load(); l != nil {
+		l.kick()
+	}
+}
+
 func (l *loop) run() {
 	defer close(l.done)
 	var batch []func()
@@ -89,26 +142,86 @@ func (l *loop) run() {
 		batch, l.queue = l.queue, batch[:0]
 		l.mu.Unlock()
 		for i, fn := range batch {
-			fn()
+			safe(fn)
 			batch[i] = nil
 		}
-		if len(batch) > 0 {
+		if l.dirty.Swap(false) || len(batch) > 0 {
 			l.refresh()
 		}
 	}
 }
 
+func safe(fn func()) {
+	defer func() {
+		if r := recover(); r != nil {
+			fmt.Fprintf(os.Stderr, "gui: panic in callback: %v\n%s", r, debug.Stack())
+		}
+	}()
+	fn()
+}
+
+const inputFlag = 1 << 63
+
+func clean(s string) string {
+	if utf8.ValidString(s) && strings.IndexByte(s, 0) < 0 {
+		return s
+	}
+	return strings.ReplaceAll(strings.ToValidUTF8(s, "\uFFFD"), "\x00", "")
+}
+
+func appendRecord(b []byte, id uint64, s string) []byte {
+	s = clean(s)
+	b = binary.NativeEndian.AppendUint64(b, id)
+	b = binary.NativeEndian.AppendUint64(b, uint64(len(s)))
+	return append(b, s...)
+}
+
 func (l *loop) refresh() {
+	b := l.batch[:0]
 	for _, t := range l.texts {
 		if s, changed := t.current(); changed {
-			C.engine_set_text(C.uintptr_t(t.id), (*C.char)(unsafe.Pointer(unsafe.StringData(s))), C.size_t(len(s)))
+			b = appendRecord(b, uint64(t.id), s)
 		}
+	}
+	for _, t := range l.buttons {
+		t.mu.Lock()
+		s, changed := t.Text, t.Text != t.shown
+		t.shown = s
+		t.mu.Unlock()
+		if changed {
+			b = appendRecord(b, uint64(t.id), s)
+		}
+	}
+	for _, in := range l.inputs {
+		in.mu.Lock()
+		v, changed := in.value, in.value != in.shown
+		in.shown = v
+		in.mu.Unlock()
+		if changed {
+			b = appendRecord(b, uint64(in.id)|inputFlag, v)
+		}
+	}
+	l.batch = b
+	if len(b) > 0 {
+		C.engine_set_texts((*C.char)(unsafe.Pointer(&b[0])), C.size_t(len(b)))
 	}
 }
 
 // awaitFunc marks an Async task with Wait(): guiInvoke blocks until the loop has run it,
 // so the engine's scheduler does not fire it again while it is still running.
 type awaitFunc func()
+
+type tickFunc struct {
+	fn     func()
+	queued atomic.Bool
+}
+
+func newTickFunc(fn func()) *tickFunc { return &tickFunc{fn: fn} }
+
+func (t *tickFunc) run() {
+	t.queued.Store(false)
+	t.fn()
+}
 
 //export guiInvoke
 func guiInvoke(id C.uintptr_t) {
@@ -121,6 +234,10 @@ func guiInvoke(id C.uintptr_t) {
 		l.post(fn)
 	case *frameFunc:
 		fn.tick(l)
+	case *tickFunc:
+		if !fn.queued.Swap(true) {
+			l.post(fn.run)
+		}
 	case awaitFunc:
 		done := make(chan struct{})
 		l.post(func() {
@@ -144,7 +261,7 @@ func guiInputChanged(id C.uintptr_t, value *C.char) {
 func (in *Inputs) changed(value string) {
 	l := running.Load()
 	in.mu.Lock()
-	in.value = value
+	in.value, in.shown = value, value
 	post := l != nil && in.fn != nil && !in.queued
 	if post {
 		in.queued = true
@@ -188,8 +305,8 @@ func resetKeys() {
 func keyLocked(name string) *keyState {
 	k := keys.state[name]
 	if k == nil {
-		k = &keyState{held: map[time.Duration]uint64{}}
-		keys.state[name] = k
+		k = &keyState{}
+		keys.state[strings.Clone(name)] = k
 	}
 	return k
 }
@@ -207,7 +324,7 @@ func guiKey(key *C.char, down C.bool) {
 		}
 		return
 	}
-	setKeyLocked(C.GoString(key), bool(down))
+	setKeyLocked(unsafe.String((*byte)(unsafe.Pointer(key)), C.strlen(key)), bool(down))
 }
 
 // setKeyLocked records a press or release; keys must be locked.
@@ -226,7 +343,9 @@ func setKeyLocked(name string, down bool) {
 // Key is a keyboard key, polled from OnFrame, Async or any callback.
 // Names: the character the key types without modifiers ("w", "1", ",", "-"), or "space", "shift",
 // "ctrl", "alt", "enter", "escape", "tab", "backspace", "delete", "insert", "home", "end",
-// "pageup", "pagedown", "up", "down", "left", "right", "f1" to "f12".
+// "pageup", "pagedown", "up", "down", "left", "right", "capslock", "numlock", "scrolllock",
+// "super", "menu", "print", "pause", "f1" to "f12".
+// Aliases such as "return", "esc", "control", "comma" and "kp_enter" are accepted.
 // Typing into a focused Input does not count, and every key is released when the window loses focus.
 type Key struct {
 	name string
@@ -234,18 +353,42 @@ type Key struct {
 
 // Key panics on a name that no key has.
 func (a *App) Key(name string) Key {
-	key := strings.ToLower(name)
+	key := lowerKey(name)
+	if a, ok := keyAliases[key]; ok {
+		key = a
+	}
 	if !validKey(key) {
 		panic(fmt.Sprintf("gui: Key: a tecla %q não existe", name))
 	}
 	return Key{key}
 }
 
+const lowerLetters = "abcdefghijklmnopqrstuvwxyz"
+
+func lowerKey(name string) string {
+	if len(name) == 1 && name[0] >= 'A' && name[0] <= 'Z' {
+		i := name[0] - 'A'
+		return lowerLetters[i : i+1]
+	}
+	return strings.ToLower(name)
+}
+
 var namedKeys = []string{
 	"space", "shift", "ctrl", "alt", "enter", "escape", "tab", "backspace",
 	"delete", "insert", "home", "end", "pageup", "pagedown", "up", "down", "left", "right",
 	"f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8", "f9", "f10", "f11", "f12",
+	"capslock", "numlock", "scrolllock", "super", "menu", "print", "pause",
 	"mouseleft", "mouseright", "mousemiddle",
+}
+
+var keyAliases = map[string]string{
+	"return": "enter", "esc": "escape", "control": "ctrl", "del": "delete", "ins": "insert",
+	"pgup": "pageup", "pgdn": "pagedown", "pgdown": "pagedown", "spacebar": "space", "ret": "enter",
+	"win": "super", "windows": "super", "cmd": "super", "meta": "super", "option": "alt",
+	"comma": ",", "period": ".", "dot": ".", "minus": "-", "plus": "+", "equals": "=", "slash": "/",
+	"backslash": "\\", "semicolon": ";", "quote": "'", "backtick": "`", "grave": "`",
+	"lshift": "shift", "rshift": "shift", "lctrl": "ctrl", "rctrl": "ctrl", "lalt": "alt", "ralt": "alt",
+	"kp_enter": "enter", "kpenter": "enter", "caps": "capslock", "printscreen": "print",
 }
 
 func validKey(name string) bool {
@@ -284,6 +427,9 @@ func (k Key) Hold(d time.Duration) bool {
 	if !s.down || time.Since(s.since) < d || s.held[d] == s.presses {
 		return false
 	}
+	if s.held == nil {
+		s.held = map[time.Duration]uint64{}
+	}
 	s.held[d] = s.presses
 	return true
 }
@@ -294,11 +440,16 @@ type frameFunc struct {
 	fn     func(dt float64)
 	queued atomic.Bool
 	last   time.Time // touched only on the loop goroutine
+	post   func()
+	dead   atomic.Bool
 }
 
 func (f *frameFunc) tick(l *loop) {
-	if !f.queued.Swap(true) {
-		l.post(f.run)
+	if !f.dead.Load() && !f.queued.Swap(true) {
+		if f.post == nil {
+			f.post = f.run
+		}
+		l.post(f.post)
 	}
 }
 
@@ -310,6 +461,12 @@ func (f *frameFunc) run() {
 		dt = now.Sub(f.last).Seconds()
 	}
 	f.last = now
+	defer func() {
+		if r := recover(); r != nil {
+			f.dead.Store(true)
+			fmt.Fprintf(os.Stderr, "gui: panic in OnFrame, callback disabled: %v\n%s", r, debug.Stack())
+		}
+	}()
 	f.fn(dt)
 }
 
@@ -346,6 +503,15 @@ func guiMouse(kind C.int32_t, x, y C.double) {
 	}
 }
 
+//export guiMotion
+func guiMotion(dx, dy, x, y C.double) {
+	mouse.Lock()
+	mouse.dx += float64(dx)
+	mouse.dy += float64(dy)
+	mouse.x, mouse.y = float64(x), float64(y)
+	mouse.Unlock()
+}
+
 //export guiWebEvent
 func guiWebEvent(id C.uint64_t, kind C.int32_t, data *C.char) {
 	l := running.Load()
@@ -360,7 +526,8 @@ func guiWebEvent(id C.uint64_t, kind C.int32_t, data *C.char) {
 // Its buttons are keys: app.Key("mouseleft"), "mouseright" and "mousemiddle".
 type Mouse struct{}
 
-// Mouse returns the mouse. Calling it before Start lets the app lock the pointer;
+// Mouse returns the mouse. Call it before Start: only then does the engine report position and
+// movement (an app that never calls it pays nothing per mouse event) and can the app lock the pointer;
 // on a Linux Wayland desktop that makes the window open through XWayland
 // (unless GDK_BACKEND is set), since GTK 3 cannot lock the pointer on Wayland itself.
 func (a *App) Mouse() Mouse {

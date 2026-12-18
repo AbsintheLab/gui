@@ -8,6 +8,7 @@ extern void guiInvoke(uintptr_t fn_id);
 extern void guiInputChanged(uintptr_t fn_id, char *value);
 extern void guiKey(char *key, bool down);
 extern void guiMouse(int32_t kind, double x, double y);
+extern void guiMotion(double dx, double dy, double x, double y);
 extern void guiWebEvent(uint64_t view_id, int32_t kind, char *data);
 extern void guiGamepad(int32_t index, GamepadState *state);
 extern void guiGamepadFocus(bool focused);
@@ -16,8 +17,10 @@ import "C"
 import (
 	"errors"
 	"fmt"
+	"os"
 	"runtime"
 	"slices"
+	"sync/atomic"
 	"time"
 	"unsafe"
 
@@ -27,7 +30,16 @@ import (
 	"github.com/AbsintheLab/gui/webview"
 )
 
+var startActive, closeEarly atomic.Bool
+
 func (a *App) Start() {
+	if !startActive.CompareAndSwap(false, true) {
+		panic("gui: Start já está em execução")
+	}
+	defer func() { closeEarly.Store(false); startActive.Store(false) }()
+	if closeEarly.Swap(false) {
+		return
+	}
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 
@@ -58,7 +70,7 @@ func (a *App) Start() {
 	if a.loop == nil {
 		a.loop = newLoop()
 	}
-	a.loop.texts = page.texts
+	a.loop.texts, a.loop.buttons, a.loop.inputs = page.texts, page.buttons, page.inputs
 	a.loop.stop, a.loop.done = make(chan struct{}), make(chan struct{}) // closed by an earlier Start
 	running.Store(a.loop)
 	go a.loop.run()
@@ -85,6 +97,7 @@ func (a *App) Start() {
 	a.c.pointer_lock = C.bool(a.pointerLock)
 	a.c.fullscreen = C.bool(a.fullscreen.Load())
 	C.engine_set_mouse_handler(C.MouseHandler(C.guiMouse))
+	C.engine_set_motion_handler(C.MotionHandler(C.guiMotion))
 	C.engine_set_web_handler(C.WebHandler(C.guiWebEvent))
 	resetGamepads()
 	C.engine_set_gamepad_handlers(C.GamepadHandler(C.guiGamepad), C.GamepadFocusHandler(C.guiGamepadFocus))
@@ -190,7 +203,9 @@ func (a *App) show(path string, push bool) {
 	a.page = path
 	m, err := a.mount()
 	if err != nil {
-		panic("gui: " + err.Error())
+		a.page = prev
+		fmt.Fprintf(os.Stderr, "gui: Navigate %q: %v\n", path, err)
+		return
 	}
 	if !C.engine_set_root(m.root, m.rootLen, m.tasks, m.tasksLen) {
 		a.page = prev
@@ -205,13 +220,15 @@ func (a *App) show(path string, push bool) {
 	a.mounted.free()
 	a.mounted.closeUnused(m)
 	a.mounted = m
-	a.loop.texts = m.texts
+	a.loop.texts, a.loop.buttons, a.loop.inputs = m.texts, m.buttons, m.inputs
 }
 
 type mounter struct {
 	release  []func()
 	count    uintptr
 	texts    []*Texts
+	buttons  []*Buttons
+	inputs   []*Inputs
 	owned    []*web.View
 	root     *C.Element
 	rootLen  C.size_t
@@ -251,7 +268,7 @@ func (m *mounter) strings(list []string) (**C.char, C.size_t) {
 }
 
 func (m *mounter) cstring(s string) *C.char {
-	p := C.CString(s)
+	p := C.CString(clean(s))
 	m.release = append(m.release, func() { C.free(unsafe.Pointer(p)) })
 	return p
 }
@@ -304,8 +321,10 @@ func (m *mounter) asyncTasks(tasks []*AsyncFunc, a *App) (*C.AsyncFunc, C.size_t
 				}
 			}
 		}
-		if t.AwaitEnd {
+		if t.AwaitEnd && t.fn != nil {
 			out[i].fn_id = m.register(awaitFunc(fn))
+		} else if t.Ticks != nil && t.fn != nil {
+			out[i].fn_id = m.register(newTickFunc(fn))
 		} else {
 			out[i].fn_id = m.callback(fn)
 		}
@@ -343,7 +362,12 @@ func (b *Buttons) mount(e *C.Element, color string, m *mounter) error {
 		return fmt.Errorf("button %q: %w", b.Text, err)
 	}
 	e.kind = C.ELEMENT_BUTTON
-	e.button.text = m.cstring(b.Text)
+	b.mu.Lock()
+	text := b.Text
+	b.shown, b.id = text, m.count-1
+	b.mu.Unlock()
+	m.buttons = append(m.buttons, b)
+	e.button.text = m.cstring(text)
 	e.button.on_click = m.callback(b.fn)
 	return nil
 }
@@ -353,7 +377,12 @@ func (in *Inputs) mount(e *C.Element, color string, m *mounter) error {
 		return fmt.Errorf("input %q: %w", in.Placeholder, err)
 	}
 	e.kind = C.ELEMENT_INPUT
-	e.input.value = m.cstring(in.Value())
+	in.mu.Lock()
+	value := in.value
+	in.shown, in.id = value, m.count-1
+	in.mu.Unlock()
+	m.inputs = append(m.inputs, in)
+	e.input.value = m.cstring(value)
 	e.input.placeholder = m.cstring(in.Placeholder)
 	e.input.on_change = m.register(in)
 	return nil
@@ -413,11 +442,11 @@ func (t *Texts) mount(e *C.Element, color string, m *mounter) error {
 	if err := t.Style.apply(e, color, "inline"); err != nil {
 		return fmt.Errorf("text %q: %w", t.Text, err)
 	}
-	t.current()
+	text, _ := t.current()
 	t.id = m.count - 1
 	m.texts = append(m.texts, t)
 
 	e.kind = C.ELEMENT_TEXT
-	e.text.text = m.cstring(t.shown)
+	e.text.text = m.cstring(text)
 	return nil
 }

@@ -35,6 +35,7 @@ import (
 	"fmt"
 	"math"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -100,6 +101,9 @@ type Buttons struct {
 	Text  string
 	fn    func()
 	Style Styles
+	mu    sync.Mutex
+	shown string
+	id    uintptr
 }
 
 type Inputs struct {
@@ -109,11 +113,14 @@ type Inputs struct {
 	value       string
 	queued      bool
 	fn          func(value string)
+	shown       string
+	id          uintptr
 }
 
 type Texts struct {
 	Text  string
 	Style Styles
+	mu    sync.Mutex
 	read  func() (string, bool)
 	shown string
 	id    uintptr
@@ -283,6 +290,10 @@ func (a *App) SetTransparent(on bool) *App {
 
 // Close closes the window, which makes Start return.
 func (a *App) Close() {
+	if !startActive.Load() {
+		closeEarly.Store(true)
+		return
+	}
 	C.engine_window_command(C.GUI_WINDOW_CLOSE)
 }
 
@@ -298,10 +309,10 @@ func (a *App) Maximize() {
 // SetFPS caps how often the window redraws continuously (Vulkan views) and sets
 // the rate of OnFrame. 0, the default, follows the display (60 for OnFrame). Negative panics.
 func (a *App) SetFPS(fps int) *App {
-	if fps < 0 || fps > math.MaxInt32 {
+	if fps < 0 {
 		panic(fmt.Sprintf("gui: SetFPS(%d): use 0 (automático) ou um valor positivo", fps))
 	}
-	a.c.fps = C.int32_t(fps)
+	a.c.fps = C.int32_t(min(fps, 1000))
 	return a
 }
 
@@ -329,8 +340,10 @@ func (a *App) Async(fn func()) *AsyncFunc {
 
 func (af *AsyncFunc) Every(d time.Duration) *AsyncFunc {
 	if d <= 0 {
-		panic(fmt.Sprintf("gui: Every(%v): o intervalo precisa ser maior que 0", d))
+		af.Ticks = nil
+		return af
 	}
+	d = max(d, time.Millisecond)
 	af.Ticks = &d
 	return af
 }
@@ -413,13 +426,13 @@ func (a *App) Page(path string, page ComponentFunc) *App {
 }
 
 // Navigate rebuilds the window with the page at path. State declared inside the page starts over.
-// It returns an error at once, and changes nothing, if no page has that path.
-func (a *App) Navigate(path string) error {
-	if _, ok := a.pages[path]; !ok {
-		return fmt.Errorf("gui: Navigate: página %q não registrada (use app.Page)", path)
-	}
-	a.loop.post(func() { a.show(path, true) })
-	return nil
+// It returns an error at once, and changes nothing, if no page has that path.
+func (a *App) Navigate(path string) error {
+	if _, ok := a.pages[path]; !ok {
+		return fmt.Errorf("gui: Navigate: página %q não registrada (use app.Page)", path)
+	}
+	a.loop.post(func() { a.show(path, true) })
+	return nil
 }
 
 // Back returns to the previous page, if there is one.
@@ -451,7 +464,10 @@ func (c *children) Button(style *Styles) *Buttons {
 }
 
 func (b *Buttons) SetText(text string) *Buttons {
+	b.mu.Lock()
 	b.Text = text
+	b.mu.Unlock()
+	kick()
 	return b
 }
 
@@ -477,6 +493,7 @@ func (in *Inputs) SetValue(value string) *Inputs {
 	in.mu.Lock()
 	in.value = value
 	in.mu.Unlock()
+	kick()
 	return in
 }
 
@@ -520,9 +537,15 @@ func (v *Vulkans) OnFrame(fn func(dt float64)) *Vulkans {
 // after Remove comes back. Without a camera or light, defaults are used: the camera
 // frames every instance and one light shines from above.
 func (v *Vulkans) Apply(objects ...vulkan.Object) *Vulkans {
+	objects = scene.Compact(objects)
 	scene.Restore(objects)
 	v.mu.Lock()
-	v.objects = append(v.objects, objects...)
+	v.objects = scene.Live(v.objects)
+	for _, o := range objects {
+		if !slices.Contains(v.objects, o) {
+			v.objects = append(v.objects, o)
+		}
+	}
 	v.mu.Unlock()
 
 	var s C.Scene
@@ -582,11 +605,17 @@ func (c *children) Text(style *Styles) *Texts {
 }
 
 func (t *Texts) SetText(text string) *Texts {
+	t.mu.Lock()
 	t.Text = text
+	t.mu.Unlock()
+	kick()
 	return t
 }
 
 func (t *Texts) Bind(ptr any) *Texts {
+	if v := reflect.ValueOf(ptr); v.Kind() == reflect.Pointer && v.IsNil() {
+		panic(fmt.Sprintf("gui: Bind recebeu um ponteiro nil (%T)", ptr))
+	}
 	switch p := ptr.(type) {
 	case *string:
 		t.read = watch(p, func(v string) string { return v })
@@ -608,12 +637,42 @@ func (t *Texts) Bind(ptr any) *Texts {
 		t.read = watch(p, func(v float32) string { return strconv.FormatFloat(float64(v), 'g', -1, 32) })
 	case *bool:
 		t.read = watch(p, strconv.FormatBool)
+	case *int8:
+		t.read = watch(p, func(v int8) string { return strconv.FormatInt(int64(v), 10) })
+	case *int16:
+		t.read = watch(p, func(v int16) string { return strconv.FormatInt(int64(v), 10) })
+	case *uint8:
+		t.read = watch(p, func(v uint8) string { return strconv.FormatUint(uint64(v), 10) })
+	case *uint16:
+		t.read = watch(p, func(v uint16) string { return strconv.FormatUint(uint64(v), 10) })
+	case *time.Duration:
+		t.read = watch(p, time.Duration.String)
 	default:
 		v := reflect.ValueOf(ptr)
 		if v.Kind() != reflect.Pointer || v.IsNil() {
 			panic(fmt.Sprintf("gui: Bind precisa de um ponteiro, ex.: Bind(&valor), recebeu %T", ptr))
 		}
 		elem := v.Elem()
+		if !elem.Type().Implements(stringerType) && !elem.Type().Implements(errorType) {
+			switch elem.Kind() {
+			case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+				t.read = watchKind(elem.Int, func(v int64) string { return strconv.FormatInt(v, 10) })
+				return t
+			case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+				t.read = watchKind(elem.Uint, func(v uint64) string { return strconv.FormatUint(v, 10) })
+				return t
+			case reflect.Float32, reflect.Float64:
+				bits := elem.Type().Bits()
+				t.read = watchKind(elem.Float, func(v float64) string { return strconv.FormatFloat(v, 'g', -1, bits) })
+				return t
+			case reflect.Bool:
+				t.read = watchKind(elem.Bool, strconv.FormatBool)
+				return t
+			case reflect.String:
+				t.read = watchKind(elem.String, func(v string) string { return v })
+				return t
+			}
+		}
 		last, first := "", true
 		t.read = func() (string, bool) {
 			s := fmt.Sprint(elem.Interface())
@@ -627,12 +686,30 @@ func (t *Texts) Bind(ptr any) *Texts {
 	return t
 }
 
+var (
+	stringerType = reflect.TypeFor[fmt.Stringer]()
+	errorType    = reflect.TypeFor[error]()
+)
+
+func watchKind[T comparable](get func() T, format func(T) string) func() (string, bool) {
+	var last T
+	first := true
+	return func() (string, bool) {
+		v := get()
+		if !first && (v == last || v != v && last != last) {
+			return "", false
+		}
+		last, first = v, false
+		return format(v), true
+	}
+}
+
 func watch[T comparable](p *T, format func(T) string) func() (string, bool) {
 	var last T
 	first := true
 	return func() (string, bool) {
 		v := *p
-		if !first && v == last {
+		if !first && (v == last || v != v && last != last) {
 			return "", false
 		}
 		last, first = v, false
@@ -641,6 +718,8 @@ func watch[T comparable](p *T, format func(T) string) func() (string, bool) {
 }
 
 func (t *Texts) current() (string, bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
 	s, changed := t.Text, t.Text != t.shown
 	if t.read != nil {
 		s, changed = t.read()
@@ -826,6 +905,12 @@ func parseCursor(s string) (C.Cursor, error) {
 	return 0, fmt.Errorf("cursor: %w %q (use auto, default, pointer, text, move, not-allowed, wait, progress, crosshair, help, ew-resize, ns-resize, nwse-resize, nesw-resize or none)", errInvalidCursor, s)
 }
 
+var namedColors = map[string]uint32{
+	"black": 0x000000ff, "white": 0xffffffff, "red": 0xff0000ff, "green": 0x008000ff,
+	"blue": 0x0000ffff, "yellow": 0xffff00ff, "cyan": 0x00ffffff, "magenta": 0xff00ffff,
+	"gray": 0x808080ff, "grey": 0x808080ff, "orange": 0xffa500ff, "purple": 0x800080ff,
+}
+
 func parseColor(field, s string) (uint32, error) {
 	value := strings.TrimSpace(s)
 	if value == "" || strings.EqualFold(value, "transparent") {
@@ -833,23 +918,27 @@ func parseColor(field, s string) (uint32, error) {
 	}
 
 	if hex, ok := strings.CutPrefix(value, "#"); ok {
-		if len(hex) == 3 || len(hex) == 4 {
-			var full strings.Builder
-			for _, c := range hex {
-				full.WriteRune(c)
-				full.WriteRune(c)
+		var buf [8]byte
+		switch len(hex) {
+		case 3, 4:
+			for i := 0; i < len(hex); i++ {
+				buf[2*i], buf[2*i+1] = hex[i], hex[i]
 			}
-			hex = full.String()
+			hex = string(buf[:2*len(hex)])
 		}
 		if len(hex) == 6 {
-			hex += "ff"
+			copy(buf[:], hex)
+			buf[6], buf[7] = 'f', 'f'
+			hex = string(buf[:])
 		}
 		if len(hex) == 8 {
 			if v, err := strconv.ParseUint(hex, 16, 32); err == nil {
 				return uint32(v), nil
 			}
 		}
+	} else if v, ok := namedColors[strings.ToLower(value)]; ok {
+		return v, nil
 	}
 
-	return 0, fmt.Errorf("%s: %w %q (use #RGB, #RGBA, #RRGGBB or #RRGGBBAA)", field, errInvalidColor, s)
+	return 0, fmt.Errorf("%s: %w %q (use #RGB, #RGBA, #RRGGBB, #RRGGBBAA or a basic name such as white)", field, errInvalidColor, s)
 }

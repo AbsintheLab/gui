@@ -123,7 +123,7 @@ func normalizeURL(s string) string {
 		return s
 	}
 	lower := strings.ToLower(s)
-	for _, scheme := range []string{"about:", "data:", "file:", "blob:"} {
+	for _, scheme := range []string{"about:", "data:", "file:", "blob:", "mailto:", "tel:"} {
 		if strings.HasPrefix(lower, scheme) {
 			return s
 		}

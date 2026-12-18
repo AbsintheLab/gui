@@ -109,3 +109,11 @@ func TestGamepadNames(t *testing.T) {
 		}()
 	}
 }
+
+func BenchmarkGamepadKey(b *testing.B) {
+	g := (&App{}).Gamepad(0)
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		_ = g.Key("A")
+	}
+}

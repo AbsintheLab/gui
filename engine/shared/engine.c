@@ -4,6 +4,7 @@ static AsyncHandler  async_handler;
 static ChangeHandler change_handler;
 static KeyHandler    key_handler;
 static MouseHandler  mouse_handler;
+static MotionHandler motion_handler;
 static WebHandler    web_handler;
 
 static GamepadHandler      gamepad_handler;
@@ -47,6 +48,16 @@ void engine_release_keys(void) {
 
 void engine_set_mouse_handler(MouseHandler handler) {
     mouse_handler = handler;
+}
+
+void engine_set_motion_handler(MotionHandler handler) {
+    motion_handler = handler;
+}
+
+void engine_mouse_motion(double dx, double dy, double x, double y) {
+    if (motion_handler) {
+        motion_handler(dx, dy, x, y);
+    }
 }
 
 void engine_mouse(int32_t kind, double x, double y) {

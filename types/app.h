@@ -41,6 +41,7 @@ typedef void (*KeyHandler)(const char *key, bool down);
 // notches (right and down positive), or, for GUI_MOUSE_LOCK, x = 1 while the pointer is locked.
 enum { GUI_MOUSE_MOVE, GUI_MOUSE_POSITION, GUI_MOUSE_SCROLL, GUI_MOUSE_LOCK };
 typedef void (*MouseHandler)(int32_t kind, double x, double y);
+typedef void (*MotionHandler)(double dx, double dy, double x, double y);
 // An event of the browser with this id: kind is a WEB_EVENT_* and data its text.
 typedef void (*WebHandler)(uint64_t view_id, int32_t kind, const char *data);
 
@@ -67,6 +68,7 @@ void engine_set_async_handler(AsyncHandler handler);
 void engine_set_change_handler(ChangeHandler handler);
 void engine_set_key_handler(KeyHandler handler);
 void engine_set_mouse_handler(MouseHandler handler);
+void engine_set_motion_handler(MotionHandler handler);
 void engine_set_web_handler(WebHandler handler);
 void engine_set_gamepad_handlers(GamepadHandler changed, GamepadFocusHandler focus);
 
@@ -79,6 +81,7 @@ void engine_set_mouse_lock(bool lock);
 void engine_start(App *app);
 
 void engine_set_text(uintptr_t id, const char *text, size_t len);
+void engine_set_texts(const char *records, size_t size);
 
 // Swaps the window's elements and the page's Async tasks: the old tasks stop, these start.
 // Blocks until the engine has copied both; false if no window is open.

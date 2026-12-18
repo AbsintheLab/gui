@@ -37,7 +37,12 @@ func TestPageAsyncPerMount(t *testing.T) {
 		t.Fatalf("tarefas da página = %d e %d, want 1 e 1", first.tasksLen, second.tasksLen)
 	}
 	run := func(m *mounter) {
-		lookup(unsafe.Slice(m.tasks, 1)[0].fn_id).(func())()
+		switch f := lookup(unsafe.Slice(m.tasks, 1)[0].fn_id).(type) {
+		case func():
+			f()
+		case *tickFunc:
+			f.run()
+		}
 	}
 
 	a.mounted = second
@@ -97,7 +102,6 @@ func TestInvalidValuesPanic(t *testing.T) {
 	cases := map[string]func(a *App){
 		"Page nil":        func(a *App) { a.Page("/", nil) },
 		"Async nil":       func(a *App) { a.Async(nil) },
-		"Every 0":         func(a *App) { a.Async(func() {}).Every(0) },
 		"SetSize 0":       func(a *App) { a.SetSize(0, 100) },
 		"SetSize NaN":     func(a *App) { a.SetSize(100, nan) },
 		"SetMaxWidth -1":  func(a *App) { a.SetMaxWidth(-1) },
@@ -105,7 +109,7 @@ func TestInvalidValuesPanic(t *testing.T) {
 		"Div display":     func(a *App) { a.Div(&Styles{Display: "flex"}) },
 		"Div width":       func(a *App) { a.Div(&Styles{Width: -1}) },
 		"Text padding":    func(a *App) { a.Text(&Styles{PaddingTop: nan}) },
-		"Button hover":    func(a *App) { a.Button(&Styles{Hover: &Styles{Color: "red"}}) },
+		"Button hover":    func(a *App) { a.Button(&Styles{Hover: &Styles{Width: -1}}) },
 		"SetStyle color":  func(a *App) { a.SetStyle(&Styles{BackgroundColor: "#12"}) },
 		"Vulkan SetSize":  func(a *App) { a.Vulkan(nil).SetSize(-5, 10) },
 		"WebView SetSize": func(a *App) { a.WebView(nil).SetSize(10, float32(math.Inf(1))) },
@@ -137,5 +141,25 @@ func TestMountRejectsBadSize(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "Height") {
 		t.Fatalf("erro sem o nome do campo: %v", err)
+	}
+}
+
+func TestEveryBounds(t *testing.T) {
+	a := &App{}
+	if got := a.Async(func() {}).Every(0); got.Ticks != nil {
+		t.Fatal("Every(0) must not repeat")
+	}
+	if got := a.Async(func() {}).Every(time.Nanosecond); *got.Ticks != time.Millisecond {
+		t.Fatal("Every must floor at 1ms")
+	}
+}
+
+func TestTickFuncCoalesces(t *testing.T) {
+	n := 0
+	f := newTickFunc(func() { n++ })
+	f.queued.Store(true)
+	f.run()
+	if n != 1 || f.queued.Load() {
+		t.Fatal("run must clear queued and call fn once")
 	}
 }

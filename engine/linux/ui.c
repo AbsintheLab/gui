@@ -217,9 +217,10 @@ static void measure_text(PangoLayout *layout, float *width, float *height, float
 
 static void set_text(Ui *ui, Node *n, const char *text, size_t len) {
     if (n->text) {
-        g_object_unref(n->text);
+        pango_layout_set_text(n->text, text ? text : "", text ? (int)len : 0);
+    } else {
+        n->text = text_layout(ui, text, len);
     }
-    n->text = text_layout(ui, text, len);
     measure_text(n->text, &n->text_width, &n->text_height, &n->text_baseline);
 }
 
@@ -893,6 +894,9 @@ static ptrdiff_t hit_test(Ui *ui, float x, float y) {
         if (x < n->rect.left || x >= n->rect.right || y < n->rect.top || y >= n->rect.bottom) {
             continue;
         }
+        if (n->radii.top_left <= 0 && n->radii.top_right <= 0 && n->radii.bottom_left <= 0 && n->radii.bottom_right <= 0) {
+            return (ptrdiff_t)idx;
+        }
         rounded_rect(ui->probe, rect(0, 0, n->width, n->height), n->radii);
         if (cairo_in_fill(ui->probe, x - n->rect.left, y - n->rect.top)) {
             return (ptrdiff_t)idx;
@@ -1186,8 +1190,15 @@ void ui_paint(Ui *ui, cairo_t *cr) {
         set_color(cr, ui->background, 1);
         cairo_paint(cr);
     }
+    double cx1, cy1, cx2, cy2;
+    cairo_clip_extents(cr, &cx1, &cy1, &cx2, &cy2);
     for (size_t i = 0; i < ui->nodes_len; i++) {
-        draw_node(ui, cr, &ui->nodes[ui->order[i]]);
+        Node *n = &ui->nodes[ui->order[i]];
+        if (n->kind != ELEMENT_VULKAN &&
+            (n->rect.right < cx1 || n->rect.left > cx2 || n->rect.bottom < cy1 || n->rect.top > cy2)) {
+            continue;
+        }
+        draw_node(ui, cr, n);
     }
 }
 
@@ -1231,7 +1242,7 @@ void ui_cancel_press(Ui *ui) {
 }
 
 void ui_set_text(Ui *ui, uintptr_t id, const char *text, size_t len) {
-    if (id >= ui->nodes_len || ui->nodes[id].kind != ELEMENT_TEXT) {
+    if (id >= ui->nodes_len || (ui->nodes[id].kind != ELEMENT_TEXT && ui->nodes[id].kind != ELEMENT_BUTTON)) {
         return;
     }
     Node *n = &ui->nodes[id];
@@ -1243,7 +1254,22 @@ void ui_set_text(Ui *ui, uintptr_t id, const char *text, size_t len) {
     } else {
         shape_node(n);
     }
-    gtk_widget_queue_draw(ui->widget);
+}
+
+void ui_set_input(Ui *ui, uintptr_t id, const char *text, size_t len) {
+    if (id >= ui->nodes_len || ui->nodes[id].kind != ELEMENT_INPUT) {
+        return;
+    }
+    Node *n = &ui->nodes[id];
+    n->value_len = 0;
+    if (input_reserve(n, len)) {
+        memcpy(n->value, text, len);
+        n->value_len = len;
+        n->value[len] = 0;
+    }
+    n->caret = n->value_len;
+    input_relayout(ui, n);
+    ui->dirty = true;
 }
 
 bool ui_key_press(Ui *ui, GdkEventKey *e) {
