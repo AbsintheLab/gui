@@ -211,6 +211,18 @@ func (l *loop) refresh() {
 // so the engine's scheduler does not fire it again while it is still running.
 type awaitFunc func()
 
+type tickFunc struct {
+	fn     func()
+	queued atomic.Bool
+}
+
+func newTickFunc(fn func()) *tickFunc { return &tickFunc{fn: fn} }
+
+func (t *tickFunc) run() {
+	t.queued.Store(false)
+	t.fn()
+}
+
 //export guiInvoke
 func guiInvoke(id C.uintptr_t) {
 	l := running.Load()
@@ -222,6 +234,10 @@ func guiInvoke(id C.uintptr_t) {
 		l.post(fn)
 	case *frameFunc:
 		fn.tick(l)
+	case *tickFunc:
+		if !fn.queued.Swap(true) {
+			l.post(fn.run)
+		}
 	case awaitFunc:
 		done := make(chan struct{})
 		l.post(func() {

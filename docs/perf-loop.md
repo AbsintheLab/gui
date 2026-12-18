@@ -986,3 +986,24 @@ Próximos passos:
 5. Input Enter/Tab/OnSubmit; clip + scroll em Div; clipboard público.
 6. vulkan.Available(); vkWaitForFences com timeout.
 7. go-only: ring C→Go ligado ao evq, C bloqueante sem cgo, Windows em Go puro.
+
+## 2026-12-18 00:22 UTC (execução 47)
+
+Mudou:
+- Async.Every: ticks que chegam enquanto o loop está bloqueado são coalescidos (tickFunc com flag queued, callback.go e provider.go). Antes, Sleep de 2 s na UI soltava 8 chamadas de uma vez. Teste TestTickFuncCoalesces. Windows não executado.
+- go-only sem avanço nesta execução.
+
+Verificação: gofmt, go vet, go build, go test no Linux e cross-compile Windows (mingw) passando.
+
+Relatório do Testador (xvfb + xdotool, 7 projetos): build com cache 0,6 s; binário 4,82-5,53 MB; RSS 78-80 MB (97 MB com 8000 Texts + sem barra + transparente); CPU ociosa 0-1 tick/3 s. Bugs: rajada de ticks do Every (corrigido); Async dentro de Page só no primeiro mount e a lista asyncTasks cresce a cada mount (facade.go:299, não medido); Sleep no Async engole OnChange intermediários do Input. Reconfirmados: Navigate inexistente só loga, SetValue sem OnChange, Enter/Tab/Ctrl+A no Input, Vulkan sem GPU sem OnFrame, audio.SetVolume(-5) aceito. Docs faltando: Async roda no loop da UI, Wait(), primeiro disparo imediato de Every, setters pós-Start.
+
+Relatório do Analista (só leitura): custos novos — guiKey com strings.Clone por tecla (callback.go), Key() com slices.Contains, Key.Hold com map, Camera 3 cgo por cadeia (internal/scene/scene.go), Instance com mutex preso durante o cgo, View.Send com json.Marshal e 3 cópias, startMu do áudio provavelmente inútil, Sound.Playing cgo síncrono, App.SetTitle sem sincronização após o Start. Lacunas: OnClick/OnHover em Div, OnKey/OnResize/OnClose, clipboard público, texto sem wrap/fonte, Image/Checkbox/Slider, acessibilidade, driver de teste sem janela. Corrigido: só a rajada do Every.
+
+Próximos passos:
+1. Async por Page (engine_async_set, cancelar ao sair); Container.App().
+2. Camera.Set atômico; Instance sem mutex durante o cgo; engine_instances em lote; Rotate/Scale/MoveTo.
+3. Key sem alocação (pré-popular estado, set de nomes válidos); Hold sem map; tirar startMu do áudio.
+4. Lista suja por elemento + Value[T]; arena de strings no mount.
+5. Input Enter/Tab/OnSubmit; clip + scroll em Div; clipboard público.
+6. vulkan.Available(); vkWaitForFences com timeout.
+7. go-only: ring C→Go ligado ao evq, C bloqueante sem cgo, Windows em Go puro.

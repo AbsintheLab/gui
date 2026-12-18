@@ -309,6 +309,8 @@ func (m *mounter) asyncTasks(tasks []*AsyncFunc) (*C.AsyncFunc, C.size_t) {
 	for i, t := range tasks {
 		if t.AwaitEnd && t.fn != nil {
 			out[i].fn_id = m.register(awaitFunc(t.fn))
+		} else if t.Ticks != nil && t.fn != nil {
+			out[i].fn_id = m.register(newTickFunc(t.fn))
 		} else {
 			out[i].fn_id = m.callback(t.fn)
 		}
