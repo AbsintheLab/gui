@@ -1007,3 +1007,5 @@ Próximos passos:
 5. Input Enter/Tab/OnSubmit; clip + scroll em Div; clipboard público.
 6. vulkan.Available(); vkWaitForFences com timeout.
 7. go-only: ring C→Go ligado ao evq, C bloqueante sem cgo, Windows em Go puro.
+
+Nota (execução 47): o push na main foi recusado (HTTP 403); o commit foi para o branch perf/loop. A tag v0.1.0 não foi publicada, para não fixar no proxy do Go um commit que não está na main. Quando a main aceitar o merge, criar a v0.1.0 (mudanças desde a v0.0.1 incluem funcionalidades).
