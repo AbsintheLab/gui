@@ -19,6 +19,7 @@ func Stream(path string) (*Sound, error) {
 }
 
 // SetVolume sets the volume of everything that plays, in percent: 100 is normal, 0 is silent.
+// NaN, infinities and negative values return an error.
 func SetVolume(percent float32) error {
 	return sound.SetVolume(percent)
 }

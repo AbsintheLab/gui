@@ -33,6 +33,7 @@ import (
 	"embed"
 	"errors"
 	"fmt"
+	"math"
 	"reflect"
 	"strconv"
 	"strings"
@@ -53,6 +54,7 @@ var (
 	errInvalidDisplay = errors.New("invalid display value")
 	errInvalidCursor  = errors.New("invalid cursor value")
 	errInvalidColor   = errors.New("invalid color value")
+	errInvalidSize    = errors.New("invalid size value")
 )
 
 type App struct {
@@ -187,35 +189,63 @@ func (a *App) SetTitle(title string) *App {
 
 func (a *App) SetStyle(style *Styles) *App {
 	if style != nil {
-		a.style.merge(*style)
+		a.style.merge(checkStyle("SetStyle", style))
 	}
 	return a
 }
 
+// SetSize panics unless both sides are finite and above 0.
 func (a *App) SetSize(width, height float32) *App {
+	if !(width > 0 && height > 0) || !finite(width) || !finite(height) {
+		panic(fmt.Sprintf("gui: SetSize(%v, %v): largura e altura precisam ser números finitos maiores que 0", width, height))
+	}
 	a.style.Width = width
 	a.style.Height = height
 	return a
 }
 
 func (a *App) SetMaxWidth(width float32) *App {
-	a.style.MaxWidth = width
+	a.style.MaxWidth = checkSize("SetMaxWidth", width)
 	return a
 }
 
 func (a *App) SetMaxHeight(height float32) *App {
-	a.style.MaxHeight = height
+	a.style.MaxHeight = checkSize("SetMaxHeight", height)
 	return a
 }
 
 func (a *App) SetMinWidth(width float32) *App {
-	a.style.MinWidth = width
+	a.style.MinWidth = checkSize("SetMinWidth", width)
 	return a
 }
 
 func (a *App) SetMinHeight(height float32) *App {
-	a.style.MinHeight = height
+	a.style.MinHeight = checkSize("SetMinHeight", height)
 	return a
+}
+
+func finite(v float32) bool {
+	return v >= -math.MaxFloat32 && v <= math.MaxFloat32
+}
+
+// checkSize panics unless v is finite and not negative (0 = automatic).
+func checkSize(where string, v float32) float32 {
+	if !(v >= 0) || !finite(v) {
+		panic(fmt.Sprintf("gui: %s(%v): use um número finito >= 0", where, v))
+	}
+	return v
+}
+
+// checkStyle panics with a clear message if style has an invalid value.
+func checkStyle(where string, style *Styles) Styles {
+	if style == nil {
+		return Styles{}
+	}
+	var e C.Element
+	if err := style.apply(&e, defaultColor, "block"); err != nil {
+		panic(fmt.Sprintf("gui: %s: %v", where, err))
+	}
+	return *style
 }
 
 // SetFullscreen makes the window cover its whole monitor, without title bar or taskbar.
@@ -266,9 +296,12 @@ func (a *App) Maximize() {
 }
 
 // SetFPS caps how often the window redraws continuously (Vulkan views) and sets
-// the rate of OnFrame. 0, the default, follows the display (60 for OnFrame).
+// the rate of OnFrame. 0, the default, follows the display (60 for OnFrame). Negative panics.
 func (a *App) SetFPS(fps int) *App {
-	a.c.fps = C.int32_t(max(fps, 0))
+	if fps < 0 || fps > math.MaxInt32 {
+		panic(fmt.Sprintf("gui: SetFPS(%d): use 0 (automático) ou um valor positivo", fps))
+	}
+	a.c.fps = C.int32_t(fps)
 	return a
 }
 
@@ -281,7 +314,12 @@ func (a *App) OnFrame(fn func(dt float64)) *App {
 
 // Async
 
+// Async runs fn in the background. Declared inside a Page, it runs only while that page is
+// shown and starts over on every visit; outside a page, it runs while the window is open.
 func (a *App) Async(fn func()) *AsyncFunc {
+	if fn == nil {
+		panic("gui: Async(nil): passe uma função")
+	}
 	task := &AsyncFunc{
 		fn: fn,
 	}
@@ -290,6 +328,9 @@ func (a *App) Async(fn func()) *AsyncFunc {
 }
 
 func (af *AsyncFunc) Every(d time.Duration) *AsyncFunc {
+	if d <= 0 {
+		panic(fmt.Sprintf("gui: Every(%v): o intervalo precisa ser maior que 0", d))
+	}
 	af.Ticks = &d
 	return af
 }
@@ -331,11 +372,8 @@ func (c *children) Footer(style *Styles) *Containers {
 }
 
 func (c *children) container(kind C.ElementKind, name string, style *Styles) *Containers {
-	el := &Containers{kind: kind, name: name}
+	el := &Containers{kind: kind, name: name, Style: checkStyle(name, style)}
 	el.app = c.app
-	if style != nil {
-		el.Style = *style
-	}
 	c.nodes = append(c.nodes, el)
 	return el
 }
@@ -363,6 +401,9 @@ func (c *children) Use(components ...ComponentFunc) *Container {
 // Page registers a screen. The window opens on "/" or, without it, on the first page registered.
 // Elements added straight to the App show on every page, before the page's own elements.
 func (a *App) Page(path string, page ComponentFunc) *App {
+	if page == nil {
+		panic(fmt.Sprintf("gui: Page(%q, nil): passe a função da página", path))
+	}
 	if a.pages == nil {
 		a.pages = map[string]ComponentFunc{}
 		a.first = path
@@ -372,8 +413,13 @@ func (a *App) Page(path string, page ComponentFunc) *App {
 }
 
 // Navigate rebuilds the window with the page at path. State declared inside the page starts over.
-func (a *App) Navigate(path string) {
+// It returns an error at once, and changes nothing, if no page has that path.
+func (a *App) Navigate(path string) error {
+	if _, ok := a.pages[path]; !ok {
+		return fmt.Errorf("gui: Navigate: página %q não registrada (use app.Page)", path)
+	}
 	a.loop.post(func() { a.show(path, true) })
+	return nil
 }
 
 // Back returns to the previous page, if there is one.
@@ -388,8 +434,8 @@ func (a *App) Back() {
 	})
 }
 
-func (c *children) Navigate(path string) {
-	c.app.Navigate(path)
+func (c *children) Navigate(path string) error {
+	return c.app.Navigate(path)
 }
 
 func (c *children) Back() {
@@ -399,10 +445,7 @@ func (c *children) Back() {
 // Button
 
 func (c *children) Button(style *Styles) *Buttons {
-	b := &Buttons{}
-	if style != nil {
-		b.Style = *style
-	}
+	b := &Buttons{Style: checkStyle("button", style)}
 	c.nodes = append(c.nodes, b)
 	return b
 }
@@ -420,10 +463,7 @@ func (b *Buttons) OnClick(fn func()) *Buttons {
 // Input
 
 func (c *children) Input(style *Styles) *Inputs {
-	in := &Inputs{}
-	if style != nil {
-		in.Style = *style
-	}
+	in := &Inputs{Style: checkStyle("input", style)}
 	c.nodes = append(c.nodes, in)
 	return in
 }
@@ -457,17 +497,14 @@ func (in *Inputs) Value() string {
 
 // Vulkan adds a 3D view rendered with Vulkan. Without a size it is 300x150.
 func (c *children) Vulkan(style *Styles) *Vulkans {
-	v := &Vulkans{id: vulkanIDs.Add(1)}
-	if style != nil {
-		v.Style = *style
-	}
+	v := &Vulkans{id: vulkanIDs.Add(1), Style: checkStyle("vulkan", style)}
 	c.nodes = append(c.nodes, v)
 	return v
 }
 
 func (v *Vulkans) SetSize(width, height float32) *Vulkans {
-	v.Style.Width = width
-	v.Style.Height = height
+	v.Style.Width = checkSize("Vulkan.SetSize", width)
+	v.Style.Height = checkSize("Vulkan.SetSize", height)
 	return v
 }
 
@@ -502,17 +539,14 @@ func (v *Vulkans) Apply(objects ...vulkan.Object) *Vulkans {
 // widget above the window's own drawing, so BorderRadius and ZIndex do not apply to it and no
 // element can overlap it.
 func (c *children) WebView(style *Styles) *WebViews {
-	w := &WebViews{}
-	if style != nil {
-		w.Style = *style
-	}
+	w := &WebViews{Style: checkStyle("webview", style)}
 	c.nodes = append(c.nodes, w)
 	return w
 }
 
 func (w *WebViews) SetSize(width, height float32) *WebViews {
-	w.Style.Width = width
-	w.Style.Height = height
+	w.Style.Width = checkSize("WebView.SetSize", width)
+	w.Style.Height = checkSize("WebView.SetSize", height)
 	return w
 }
 
@@ -542,10 +576,7 @@ func (w *WebViews) SetURL(url string) *WebViews {
 // Text
 
 func (c *children) Text(style *Styles) *Texts {
-	t := &Texts{}
-	if style != nil {
-		t.Style = *style
-	}
+	t := &Texts{Style: checkStyle("text", style)}
 	c.nodes = append(c.nodes, t)
 	return t
 }
@@ -642,6 +673,9 @@ func (s Styles) textColor(inherited string) string {
 }
 
 func (s Styles) toC(inheritedColor, defaultDisplay string) (C.Style, error) {
+	if err := s.checkSizes(); err != nil {
+		return C.Style{}, err
+	}
 	textColor := s.textColor(inheritedColor)
 	borderColor := s.BorderColor
 	if borderColor == "" {
@@ -720,6 +754,35 @@ func (s *Styles) apply(e *C.Element, inheritedColor, defaultDisplay string) erro
 		return fmt.Errorf("hover: %w", err)
 	}
 	e.has_hover = true
+	return nil
+}
+
+// checkSizes rejects NaN, infinities and negative sizes; only margins may be negative.
+func (s *Styles) checkSizes() error {
+	ok := true
+	for _, v := range [...]float32{s.Width, s.Height, s.MinWidth, s.MinHeight, s.MaxWidth, s.MaxHeight,
+		s.BorderSize, s.BorderRadiusUpLeft, s.BorderRadiusUpRight, s.BorderRadiusDownLeft, s.BorderRadiusDownRight,
+		s.PaddingTop, s.PaddingRight, s.PaddingLeft, s.PaddingDown} {
+		ok = ok && v >= 0 && finite(v)
+	}
+	for _, v := range [...]float32{s.MarginTop, s.MarginLeft, s.MarginRight, s.MarginDown} {
+		ok = ok && finite(v)
+	}
+	if ok {
+		return nil
+	}
+	v := reflect.ValueOf(*s)
+	for i := range v.NumField() {
+		f := v.Field(i)
+		if f.Kind() != reflect.Float32 {
+			continue
+		}
+		x := float32(f.Float())
+		name := v.Type().Field(i).Name
+		if !finite(x) || (x < 0 && !strings.HasPrefix(name, "Margin")) {
+			return fmt.Errorf("%s: %w %v (use um número finito >= 0)", name, errInvalidSize, x)
+		}
+	}
 	return nil
 }
 

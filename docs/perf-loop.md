@@ -33,3 +33,16 @@ Mudou:
 Verificação no Windows: go vet, build, test e o teste novo com -race (20 vezes) passando.
 
 Lição: confira com git show --stat que todo arquivo citado no diário entrou no commit antes do push.
+
+## 2026-12-18 01:33 UTC (bugs que travavam o uso, feito no Windows)
+
+Mudou:
+- Async declarado dentro de uma Page agora pertence à página: liga ao entrar, para ao sair e começa de novo a cada visita, com o estado da visita atual. asyncTasks não cresce mais a cada montagem. engine_set_root passou a receber as tarefas da página (App.page_tasks para a primeira); o daemon troca o agendador da página na thread da UI (Windows e Linux). Uma execução já enfileirada da página antiga é descartada (a.mounted != m).
+- Navigate e Container.Navigate devolvem erro na hora para página não registrada, sem enfileirar nada (antes: panic na goroutine do loop).
+- Panic com mensagem clara na criação: Page(nil), Async(nil), Every(<=0), SetSize <= 0/NaN/Inf, SetMin/Max* e SetSize de Vulkan/WebView negativos ou não finitos, SetFPS negativo, Styles inválido (cor, display, cursor, Hover e medidas negativas/NaN; só margens podem ser negativas) em Div/Text/Button/Input/Vulkan/WebView/SetStyle. toC também rejeita medidas inválidas, então mudar Style depois da criação falha no Start/Navigate com o nome do campo.
+- audio.SetVolume devolve erro e Sound.SetVolume dá panic para valor negativo, NaN ou Inf (antes: negativo virava 0 calado).
+- Camera: a cópia enviada ao engine é feita na mesma trava da mudança (uma trava por operação em vez de duas); a chamada cgo já rodava sem a trava.
+
+Verificação no Windows: gofmt, go vet, go build, go test ./... passando; testes novos (async_test.go, TestInvalidVolume) com -race 5 vezes passando. Programa de teste com janela real (3 execuções): tarefas da página param ao navegar, voltam ao retornar, Wait() também para, e nada roda depois de fechar. Linux: só gcc -fsyntax-only do linux_daemon.c no WSL (sem Go no WSL); não rodou em runtime.
+
+Mudança de API: Navigate agora retorna error; quem passava volume negativo para "silêncio" precisa passar 0.

@@ -49,10 +49,11 @@ func (a *App) Start() {
 	}
 	a.mounted = page
 	a.c.children, a.c.children_len = page.root, page.rootLen
+	a.c.page_tasks, a.c.page_tasks_len = page.tasks, page.tasksLen
 
-	// Async tasks live as long as the window, not as long as a page.
+	// Async declared outside a page lives as long as the window.
 	life := &mounter{}
-	a.c.async_tasks, a.c.async_tasks_len = life.asyncTasks(a.asyncTasks)
+	a.c.async_tasks, a.c.async_tasks_len = life.asyncTasks(a.asyncTasks, nil)
 
 	if a.loop == nil {
 		a.loop = newLoop()
@@ -69,6 +70,7 @@ func (a *App) Start() {
 		close(a.loop.stop)
 		<-a.loop.done // show may still be swapping pages
 		a.c.children, a.c.children_len = nil, 0
+		a.c.page_tasks, a.c.page_tasks_len = nil, 0
 		a.c.async_tasks, a.c.async_tasks_len = nil, 0
 		a.mounted.free()
 		a.mounted.closeUnused(nil)
@@ -158,12 +160,18 @@ func (a *App) frames(f *frameFunc, stop <-chan struct{}) {
 	}
 }
 
-// mount builds the C tree for the app's own elements followed by the current page.
+// mount builds the C tree for the app's own elements followed by the current page, and the
+// page's Async tasks, which run only while this mount is the shown one.
 func (a *App) mount() (*mounter, error) {
 	nodes := a.nodes
+	var tasks []*AsyncFunc
 	if page := a.pages[a.page]; page != nil {
 		c := &children{app: a}
+		n := len(a.asyncTasks)
 		page(c)
+		tasks = slices.Clone(a.asyncTasks[n:])
+		clear(a.asyncTasks[n:])
+		a.asyncTasks = a.asyncTasks[:n]
 		nodes = append(slices.Clip(nodes), c.nodes...)
 	}
 	m := &mounter{}
@@ -172,21 +180,19 @@ func (a *App) mount() (*mounter, error) {
 		m.free()
 		return nil, err
 	}
+	m.tasks, m.tasksLen = m.asyncTasks(tasks, a)
 	return m, nil
 }
 
 // show swaps the window to the page at path. It runs on the loop goroutine.
 func (a *App) show(path string, push bool) {
-	if _, ok := a.pages[path]; !ok {
-		panic(fmt.Sprintf("gui: Navigate: página %q não registrada (use app.Page)", path))
-	}
 	prev := a.page
 	a.page = path
 	m, err := a.mount()
 	if err != nil {
 		panic("gui: " + err.Error())
 	}
-	if !C.engine_set_root(m.root, m.rootLen) {
+	if !C.engine_set_root(m.root, m.rootLen, m.tasks, m.tasksLen) {
 		a.page = prev
 		m.closeUnused(a.mounted)
 		m.free()
@@ -203,12 +209,14 @@ func (a *App) show(path string, push bool) {
 }
 
 type mounter struct {
-	release []func()
-	count   uintptr
-	texts   []*Texts
-	owned   []*web.View
-	root    *C.Element
-	rootLen C.size_t
+	release  []func()
+	count    uintptr
+	texts    []*Texts
+	owned    []*web.View
+	root     *C.Element
+	rootLen  C.size_t
+	tasks    *C.AsyncFunc
+	tasksLen C.size_t
 }
 
 func (m *mounter) free() {
@@ -278,7 +286,9 @@ func (m *mounter) children(nodes []element, color string) (*C.Element, C.size_t,
 	return arr, C.size_t(len(nodes)), nil
 }
 
-func (m *mounter) asyncTasks(tasks []*AsyncFunc) (*C.AsyncFunc, C.size_t) {
+// asyncTasks builds the C list of tasks. With an app, they are a page's: a run already queued
+// when the app shows another mount is skipped.
+func (m *mounter) asyncTasks(tasks []*AsyncFunc, a *App) (*C.AsyncFunc, C.size_t) {
 	if len(tasks) == 0 {
 		return nil, 0
 	}
@@ -286,10 +296,18 @@ func (m *mounter) asyncTasks(tasks []*AsyncFunc) (*C.AsyncFunc, C.size_t) {
 	m.release = append(m.release, func() { C.free(unsafe.Pointer(arr)) })
 	out := unsafe.Slice(arr, len(tasks))
 	for i, t := range tasks {
-		if t.AwaitEnd && t.fn != nil {
-			out[i].fn_id = m.register(awaitFunc(t.fn))
+		fn := t.fn
+		if a != nil {
+			fn = func() {
+				if a.mounted == m {
+					t.fn()
+				}
+			}
+		}
+		if t.AwaitEnd {
+			out[i].fn_id = m.register(awaitFunc(fn))
 		} else {
-			out[i].fn_id = m.callback(t.fn)
+			out[i].fn_id = m.callback(fn)
 		}
 		if t.AwaitEnd {
 			out[i].await_end = true
