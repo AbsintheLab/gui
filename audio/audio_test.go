@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	_ "github.com/AbsintheLab/gui"
 	"github.com/AbsintheLab/gui/audio"
+	"math"
 	"os"
 	"path/filepath"
 	"testing"
@@ -127,7 +128,7 @@ func TestMasterVolume(t *testing.T) {
 	if err := audio.SetVolume(50); err != nil {
 		t.Skip(err)
 	}
-	if err := audio.SetVolume(-5); err != nil {
+	if err := audio.SetVolume(0); err != nil {
 		t.Fatal(err)
 	}
 	if err := audio.SetVolume(100); err != nil {
@@ -143,4 +144,20 @@ func needDevice(t *testing.T) error {
 	}
 	s.Close()
 	return nil
+}
+
+func TestInvalidVolume(t *testing.T) {
+	for _, v := range []float32{-1, float32(math.NaN()), float32(math.Inf(1))} {
+		if err := audio.SetVolume(v); err == nil {
+			t.Errorf("SetVolume(%v) aceitou", v)
+		}
+		func() {
+			defer func() {
+				if recover() == nil {
+					t.Errorf("Sound.SetVolume(%v) não deu panic", v)
+				}
+			}()
+			(&audio.Sound{}).SetVolume(v)
+		}()
+	}
 }

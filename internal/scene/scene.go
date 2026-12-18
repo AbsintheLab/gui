@@ -46,8 +46,7 @@ func (c *Camera) Position(x, y, z float32) *Camera {
 	c.mu.Lock()
 	c.position = [3]float32{x, y, z}
 	c.hasPosition = true
-	c.mu.Unlock()
-	c.changed()
+	c.send()
 	return c
 }
 
@@ -56,8 +55,7 @@ func (c *Camera) LookAt(x, y, z float32) *Camera {
 	c.mu.Lock()
 	c.target = [3]float32{x, y, z}
 	c.hasTarget = true
-	c.mu.Unlock()
-	c.changed()
+	c.send()
 	return c
 }
 
@@ -65,14 +63,17 @@ func (c *Camera) LookAt(x, y, z float32) *Camera {
 func (c *Camera) Fov(degrees float32) *Camera {
 	c.mu.Lock()
 	c.fov = degrees
-	c.mu.Unlock()
-	c.changed()
+	c.send()
 	return c
 }
 
 func (c *Camera) fill(sc *C.SceneCamera) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
+	c.fillLocked(sc)
+	c.mu.Unlock()
+}
+
+func (c *Camera) fillLocked(sc *C.SceneCamera) {
 	sc.has_position = C.bool(c.hasPosition)
 	sc.has_target = C.bool(c.hasTarget)
 	for i := range 3 {
@@ -82,10 +83,13 @@ func (c *Camera) fill(sc *C.SceneCamera) {
 	sc.fov = C.float(c.fov)
 }
 
-func (c *Camera) changed() {
+// send copies the camera, unlocks c.mu (which the caller holds) and tells the engine,
+// so the engine call runs without the lock and the copy matches the change just made.
+func (c *Camera) send() {
+	var sc C.SceneCamera
+	c.fillLocked(&sc)
+	c.mu.Unlock()
 	if OnCamera != nil {
-		var sc C.SceneCamera
-		c.fill(&sc)
 		OnCamera(c.id, unsafe.Pointer(&sc))
 	}
 }

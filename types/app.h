@@ -22,8 +22,10 @@ typedef struct {
     Style       style;
     Element    *children;
     size_t      children_len;
-    AsyncFunc  *async_tasks;
+    AsyncFunc  *async_tasks;      // run while the window is open
     size_t      async_tasks_len;
+    AsyncFunc  *page_tasks;       // run while the first page is shown
+    size_t      page_tasks_len;
     int32_t     fps; // cap for continuous redraws (Vulkan views); 0 = follow the display
     bool        pointer_lock; // the app may lock the mouse (Linux prefers X11 so it can)
     bool        fullscreen;
@@ -78,8 +80,9 @@ void engine_start(App *app);
 
 void engine_set_text(uintptr_t id, const char *text, size_t len);
 
-// Swaps the window's elements. Blocks until the engine has copied them; false if no window is open.
-bool engine_set_root(Element *children, size_t len);
+// Swaps the window's elements and the page's Async tasks: the old tasks stop, these start.
+// Blocks until the engine has copied both; false if no window is open.
+bool engine_set_root(Element *children, size_t len, const AsyncFunc *tasks, size_t tasks_len);
 
 // Adds a camera, lights and instances to a view that is on screen. Blocks until the engine
 // has copied them; false if no such view is on screen (the caller keeps them for the next mount).

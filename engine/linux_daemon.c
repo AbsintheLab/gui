@@ -26,10 +26,12 @@ typedef struct {
 } WebCommand;
 
 typedef struct {
-    Element *children;
-    size_t   len;
-    bool     done;
-    bool     applied;
+    Element         *children;
+    size_t           len;
+    const AsyncFunc *tasks;
+    size_t           tasks_len;
+    bool             done;
+    bool             applied;
 } RootUpdate;
 
 // engine_running is read by other threads in engine_set_text/engine_set_root; engine_ui is main-thread only.
@@ -37,6 +39,7 @@ static pthread_mutex_t engine_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t  engine_done = PTHREAD_COND_INITIALIZER;
 static bool            engine_running;
 static Ui             *engine_ui;
+static AsyncScheduler *page_async; // the shown page's tasks; main thread only
 
 // Pointer lock state; main thread only.
 static GtkWidget *engine_area;
@@ -256,6 +259,8 @@ static gboolean on_set_root(gpointer data) {
     RootUpdate *u = data;
     if (engine_ui) {
         ui_set_root(engine_ui, u->children, u->len);
+        async_scheduler_stop(page_async);
+        page_async = async_scheduler_start(u->tasks, u->tasks_len, engine_async_handler());
     }
     pthread_mutex_lock(&engine_lock);
     u->applied = engine_ui != NULL;
@@ -617,6 +622,7 @@ void engine_start(App *app) {
 
     AsyncScheduler *scheduler =
         async_scheduler_start(app->async_tasks, app->async_tasks_len, engine_async_handler());
+    page_async = async_scheduler_start(app->page_tasks, app->page_tasks_len, engine_async_handler());
     gamepad_start();
 
     gtk_main();
@@ -639,6 +645,8 @@ void engine_start(App *app) {
     while (g_main_context_pending(NULL)) {
         g_main_context_iteration(NULL, FALSE);
     }
+    async_scheduler_stop(page_async);
+    page_async = NULL;
 }
 
 void engine_set_text(uintptr_t id, const char *text, size_t len) {
@@ -664,8 +672,8 @@ void engine_set_text(uintptr_t id, const char *text, size_t len) {
     }
 }
 
-bool engine_set_root(Element *children, size_t len) {
-    RootUpdate u = { .children = children, .len = len };
+bool engine_set_root(Element *children, size_t len, const AsyncFunc *tasks, size_t tasks_len) {
+    RootUpdate u = { .children = children, .len = len, .tasks = tasks, .tasks_len = tasks_len };
     pthread_mutex_lock(&engine_lock);
     if (!engine_running) {
         pthread_mutex_unlock(&engine_lock);

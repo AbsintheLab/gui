@@ -46,8 +46,10 @@ typedef struct {
 } WebCommand;
 
 typedef struct {
-    Element *children;
-    size_t   len;
+    Element         *children;
+    size_t           len;
+    const AsyncFunc *tasks;
+    size_t           tasks_len;
 } RootUpdate;
 
 typedef struct {
@@ -115,6 +117,8 @@ typedef struct {
     float max_width;
     float max_height;
     Ui   *ui;
+    AsyncScheduler *page_async; // the shown page's tasks; UI thread only
+    bool  page_set;             // a WM_GUI_SET_ROOT already started them
     bool  frameless;
     bool  transparent;
     bool  fullscreen;
@@ -427,6 +431,9 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         run_posted(hwnd);
         if (w && w->ui) {
             ui_set_root(w->ui, u->children, u->len);
+            async_scheduler_stop(w->page_async);
+            w->page_async = async_scheduler_start(u->tasks, u->tasks_len, engine_async_handler());
+            w->page_set = true;
             return 1;
         }
         return 0;
@@ -779,6 +786,9 @@ void engine_start(App *app) {
 
     AsyncScheduler *scheduler =
         async_scheduler_start(app->async_tasks, app->async_tasks_len, engine_async_handler());
+    if (!win.page_set) {
+        win.page_async = async_scheduler_start(app->page_tasks, app->page_tasks_len, engine_async_handler());
+    }
     gamepad_start();
 
     MSG msg;
@@ -800,6 +810,7 @@ void engine_start(App *app) {
            PeekMessageW(&msg, NULL, WM_GUI_WEB, WM_GUI_WEB, PM_REMOVE)) {
         free((void *)msg.lParam);
     }
+    async_scheduler_stop(win.page_async);
     ui_destroy(win.ui);
     UnregisterClassW(WINDOW_CLASS, instance);
 }
@@ -827,13 +838,13 @@ void engine_set_text(uintptr_t id, const char *text, size_t len) {
     }
 }
 
-bool engine_set_root(Element *children, size_t len) {
+bool engine_set_root(Element *children, size_t len, const AsyncFunc *tasks, size_t tasks_len) {
     HWND hwnd = engine_window;
     if (!hwnd) {
         return false;
     }
     // SendMessage blocks until the UI thread has copied the elements; it fails once the window is gone.
-    RootUpdate u = { children, len };
+    RootUpdate u = { children, len, tasks, tasks_len };
     return SendMessageW(hwnd, WM_GUI_SET_ROOT, 0, (LPARAM)&u) == 1;
 }
 

@@ -4,6 +4,8 @@ package sound
 
 import (
 	"errors"
+	"fmt"
+	"math"
 	"sync"
 	"sync/atomic"
 )
@@ -36,12 +38,22 @@ var startMu sync.Mutex
 
 // SetVolume sets the volume of everything that plays, in percent: 100 is normal, 0 is silent.
 func SetVolume(percent float32) error {
+	if err := checkVolume(percent); err != nil {
+		return err
+	}
 	if OnCommand == nil {
 		return errNoEngine
 	}
 	startMu.Lock()
 	defer startMu.Unlock()
-	OnCommand(0, OpVolume, max(percent, 0)/100)
+	OnCommand(0, OpVolume, percent/100)
+	return nil
+}
+
+func checkVolume(percent float32) error {
+	if !(percent >= 0 && percent <= math.MaxFloat32) {
+		return fmt.Errorf("audio: SetVolume(%v): use um número finito >= 0", percent)
+	}
 	return nil
 }
 
@@ -110,8 +122,12 @@ func (s *Sound) SetLoop(loop bool) *Sound {
 }
 
 // SetVolume sets this sound's volume in percent: 100 is normal, 0 is silent.
+// NaN, infinities and negative values panic.
 func (s *Sound) SetVolume(percent float32) *Sound {
-	return s.command(OpVolume, max(percent, 0)/100)
+	if err := checkVolume(percent); err != nil {
+		panic(err.Error())
+	}
+	return s.command(OpVolume, percent/100)
 }
 
 // Playing reports whether the sound is playing right now.
