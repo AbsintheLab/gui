@@ -80,3 +80,19 @@ func TestAddAfterMountRebuilds(t *testing.T) {
 	}
 	m.free()
 }
+
+func BenchmarkMount2000Texts(b *testing.B) {
+	a := New()
+	list := a.Div(nil)
+	for i := 0; i < 2000; i++ {
+		list.Text(&Styles{Display: "block"}).SetText("row")
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		m, err := a.mount()
+		if err != nil {
+			b.Fatal(err)
+		}
+		m.free()
+	}
+}

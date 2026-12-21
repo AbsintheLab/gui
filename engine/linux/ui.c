@@ -80,6 +80,13 @@ typedef struct {
     uint64_t     view_id;
 } Node;
 
+// A text layout kept from the previous build of the same page, with its measurements.
+typedef struct {
+    ElementKind  kind;
+    PangoLayout *text;
+    float        width, height, baseline, natural, wrap;
+} Reuse;
+
 struct Ui {
     GtkWidget    *widget;
     GtkIMContext *im;
@@ -118,6 +125,9 @@ struct Ui {
     Cursor        cursor_kind;
     ptrdiff_t     focused;
     ptrdiff_t     nav; // the clickable node keyboard focus is on (Tab, arrows), or -1
+    Reuse        *reuse; // layouts a rebuild of the same page can take instead of shaping again
+    size_t        reuse_len;
+    size_t        reuse_at;
     bool          has_focus;
     bool          caret_on;
     guint         caret_timer;
@@ -259,14 +269,39 @@ static void wrap_text(Node *n, float limit) {
     measure_text(n->text, &n->text_width, &n->text_height, &n->text_baseline);
 }
 
+// Takes a kept layout with the same kind and text, looking a few ahead so additions and
+// removals keep the rest matched in order.
+static bool reuse_text(Ui *ui, Node *n, const char *text) {
+    size_t end = ui->reuse_at + 8 < ui->reuse_len ? ui->reuse_at + 8 : ui->reuse_len;
+    for (size_t j = ui->reuse_at; j < end; j++) {
+        Reuse *r = &ui->reuse[j];
+        if (r->text && r->kind == n->kind && strcmp(pango_layout_get_text(r->text), text ? text : "") == 0) {
+            n->text = r->text;
+            n->text_width = r->width;
+            n->text_height = r->height;
+            n->text_baseline = r->baseline;
+            n->natural_width = r->natural;
+            n->wrap_width = r->wrap;
+            r->text = NULL;
+            ui->reuse_at = j + 1;
+            return true;
+        }
+    }
+    return false;
+}
+
 static void init_button(Ui *ui, Node *n, const Button *b) {
     n->on_click = b->on_click;
-    set_text(ui, n, b->text, b->text ? strlen(b->text) : 0);
+    if (!reuse_text(ui, n, b->text)) {
+        set_text(ui, n, b->text, b->text ? strlen(b->text) : 0);
+    }
 }
 
 static void init_text(Ui *ui, Node *n, const Text *t) {
-    set_text(ui, n, t->text, t->text ? strlen(t->text) : 0);
-    pango_layout_set_wrap(n->text, PANGO_WRAP_WORD_CHAR);
+    if (!reuse_text(ui, n, t->text)) {
+        set_text(ui, n, t->text, t->text ? strlen(t->text) : 0);
+        pango_layout_set_wrap(n->text, PANGO_WRAP_WORD_CHAR);
+    }
 }
 
 // Input
@@ -1296,11 +1331,29 @@ void ui_set_root(Ui *ui, const Element *children, size_t len, bool keep) {
     ui->nav = -1;
     ui->pressed = -1;
     ui->hot = -1;
+    if (keep && ui->nodes_len > 0 && (ui->reuse = calloc(ui->nodes_len, sizeof(*ui->reuse)))) {
+        for (size_t i = 0; i < ui->nodes_len; i++) {
+            Node *n = &ui->nodes[i];
+            if (n->text && (n->kind == ELEMENT_TEXT || n->kind == ELEMENT_BUTTON)) {
+                ui->reuse[ui->reuse_len++] = (Reuse){ n->kind, n->text, n->text_width, n->text_height,
+                                                      n->text_baseline, n->natural_width, n->wrap_width };
+                n->text = NULL;
+            }
+        }
+    }
     free_nodes(ui);
     if (!build_nodes(ui, children, len)) {
         free_nodes(ui);
         fprintf(stderr, "gui: out of memory while switching pages\n");
     }
+    for (size_t i = 0; i < ui->reuse_len; i++) {
+        if (ui->reuse[i].text) {
+            g_object_unref(ui->reuse[i].text);
+        }
+    }
+    free(ui->reuse);
+    ui->reuse = NULL;
+    ui->reuse_len = ui->reuse_at = 0;
     if (keep) {
         ui->scroll_y = scroll;
         place_roots(ui);

@@ -76,7 +76,8 @@ type App struct {
 	fullscreen  atomic.Bool
 }
 
-type children struct {
+// Container is where elements are added: the App itself or any Div, Section, etc.
+type Container struct {
 	nodes []element
 	app   *App
 }
@@ -381,49 +382,55 @@ func (af *AsyncFunc) At(times ...time.Time) *AsyncFunc {
 }
 
 // Async is App.Async from inside a page or component: the task belongs to the shown page.
-func (c *children) Async(fn func()) *AsyncFunc {
+func (c *Container) Async(fn func()) *AsyncFunc {
 	return c.app.Async(fn)
 }
 
 // Do is App.Do from inside a page or component.
-func (c *children) Do(fn func()) {
+func (c *Container) Do(fn func()) {
 	c.app.Do(fn)
 }
 
 // Containers
 
-func (c *children) Div(style *Styles) *Containers {
+// Div adds a block container (full width, one per line by default).
+func (c *Container) Div(style *Styles) *Containers {
 	return c.container(C.ELEMENT_DIV, "div", style)
 }
 
-func (c *children) Main(style *Styles) *Containers {
+// Main adds a block container, like Div.
+func (c *Container) Main(style *Styles) *Containers {
 	return c.container(C.ELEMENT_MAIN, "main", style)
 }
 
-func (c *children) Aside(style *Styles) *Containers {
+// Aside adds a block container, like Div.
+func (c *Container) Aside(style *Styles) *Containers {
 	return c.container(C.ELEMENT_ASIDE, "aside", style)
 }
 
-func (c *children) Nav(style *Styles) *Containers {
+// Nav adds a block container, like Div.
+func (c *Container) Nav(style *Styles) *Containers {
 	return c.container(C.ELEMENT_NAV, "nav", style)
 }
 
-func (c *children) Section(style *Styles) *Containers {
+// Section adds a block container, like Div.
+func (c *Container) Section(style *Styles) *Containers {
 	return c.container(C.ELEMENT_SECTION, "section", style)
 }
 
-func (c *children) Footer(style *Styles) *Containers {
+// Footer adds a block container, like Div.
+func (c *Container) Footer(style *Styles) *Containers {
 	return c.container(C.ELEMENT_FOOTER, "footer", style)
 }
 
 // add appends e; after the page is mounted it also makes the loop rebuild the window, so
 // elements added in a callback show up.
-func (c *children) add(e element) {
+func (c *Container) add(e element) {
 	c.nodes = append(c.nodes, e)
 	c.changed()
 }
 
-func (c *children) changed() {
+func (c *Container) changed() {
 	if a := c.app; a != nil && a.mounted != nil && !a.building {
 		markStale()
 	}
@@ -476,14 +483,14 @@ func (t *Texts) SetStyle(style *Styles) *Texts {
 
 // Clear removes every element inside c. To show a list that changes, Clear it and add the
 // items again from your data; the window updates after the callback returns.
-func (c *children) Clear() *Container {
+func (c *Container) Clear() *Container {
 	clear(c.nodes)
 	c.nodes = c.nodes[:0]
 	c.changed()
 	return c
 }
 
-func (c *children) container(kind C.ElementKind, name string, style *Styles) *Containers {
+func (c *Container) container(kind C.ElementKind, name string, style *Styles) *Containers {
 	el := &Containers{kind: kind, name: name, Style: checkStyle(name, style)}
 	el.app = c.app
 	c.add(el)
@@ -492,14 +499,14 @@ func (c *children) container(kind C.ElementKind, name string, style *Styles) *Co
 
 // Component
 
-// Container is where elements are added: the App itself or any Div, Section, etc.
-type Container = children
+// children is the name the package uses inside App and the containers.
+type children = Container
 
 // ComponentFunc builds a reusable piece of UI. State declared inside it is
 // separate for every call, so each instance keeps its own values.
 type ComponentFunc func(c *Container)
 
-func (c *children) Use(components ...ComponentFunc) *Container {
+func (c *Container) Use(components ...ComponentFunc) *Container {
 	for _, component := range components {
 		if component != nil {
 			component(c)
@@ -546,17 +553,20 @@ func (a *App) Back() {
 	})
 }
 
-func (c *children) Navigate(path string) error {
+// Navigate is App.Navigate from inside a page or component.
+func (c *Container) Navigate(path string) error {
 	return c.app.Navigate(path)
 }
 
-func (c *children) Back() {
+// Back is App.Back from inside a page or component.
+func (c *Container) Back() {
 	c.app.Back()
 }
 
 // Button
 
-func (c *children) Button(style *Styles) *Buttons {
+// Button adds an inline button; give it a label with SetText and an action with OnClick.
+func (c *Container) Button(style *Styles) *Buttons {
 	b := &Buttons{Style: checkStyle("button", style)}
 	c.add(b)
 	return b
@@ -577,7 +587,8 @@ func (b *Buttons) OnClick(fn func()) *Buttons {
 
 // Input
 
-func (c *children) Input(style *Styles) *Inputs {
+// Input adds an inline one-line text field.
+func (c *Container) Input(style *Styles) *Inputs {
 	in := &Inputs{Style: checkStyle("input", style)}
 	c.add(in)
 	return in
@@ -612,7 +623,7 @@ func (in *Inputs) Value() string {
 // Vulkan
 
 // Vulkan adds a 3D view rendered with Vulkan. Without a size it is 300x150.
-func (c *children) Vulkan(style *Styles) *Vulkans {
+func (c *Container) Vulkan(style *Styles) *Vulkans {
 	v := &Vulkans{id: vulkanIDs.Add(1), Style: checkStyle("vulkan", style)}
 	c.add(v)
 	return v
@@ -660,7 +671,7 @@ func (v *Vulkans) Apply(objects ...vulkan.Object) *Vulkans {
 // (never under 150), and without a Width it takes the container's, like a Div. It is a native
 // widget above the window's own drawing, so BorderRadius and ZIndex do not apply to it and no
 // element can overlap it.
-func (c *children) WebView(style *Styles) *WebViews {
+func (c *Container) WebView(style *Styles) *WebViews {
 	w := &WebViews{Style: checkStyle("webview", style)}
 	c.add(w)
 	return w
@@ -697,7 +708,8 @@ func (w *WebViews) SetURL(url string) *WebViews {
 
 // Text
 
-func (c *children) Text(style *Styles) *Texts {
+// Text adds inline text; it wraps when it is wider than its line.
+func (c *Container) Text(style *Styles) *Texts {
 	t := &Texts{Style: checkStyle("text", style)}
 	c.add(t)
 	return t

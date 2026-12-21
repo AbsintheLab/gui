@@ -276,7 +276,10 @@ type mounter struct {
 	owned     []*web.View
 	root      *C.Element
 	rootLen   C.size_t
-	pageTasks *mounter // owns the page's Async tasks, which outlive a rebuild
+	pageTasks *mounter             // owns the page's Async tasks, which outlive a rebuild
+	styles    map[styleKey]cStyles // styles already converted in this mount
+	blocks    []unsafe.Pointer     // C memory holding this mount's strings
+	arena     []byte               // what is left of the last block
 	tasks     *C.AsyncFunc
 	tasksLen  C.size_t
 }
@@ -286,6 +289,10 @@ func (m *mounter) free() {
 		release()
 	}
 	m.release = nil
+	for _, b := range m.blocks {
+		C.free(b)
+	}
+	m.blocks, m.arena = nil, nil
 	if m.pageTasks != nil {
 		m.pageTasks.free()
 		m.pageTasks = nil
@@ -316,10 +323,60 @@ func (m *mounter) strings(list []string) (**C.char, C.size_t) {
 	return arr, C.size_t(len(list))
 }
 
+const arenaBlock = 64 << 10
+
+// cstring copies s into C memory that lives until free. Short strings share blocks, so a
+// page costs a few C allocations instead of one per string.
 func (m *mounter) cstring(s string) *C.char {
-	p := C.CString(clean(s))
-	m.release = append(m.release, func() { C.free(unsafe.Pointer(p)) })
+	s = clean(s)
+	n := len(s) + 1
+	if n > arenaBlock/4 {
+		p := C.CString(s)
+		m.release = append(m.release, func() { C.free(unsafe.Pointer(p)) })
+		return p
+	}
+	if len(m.arena) < n {
+		b := C.malloc(arenaBlock)
+		if b == nil {
+			panic("gui: out of memory")
+		}
+		m.blocks = append(m.blocks, b)
+		m.arena = unsafe.Slice((*byte)(b), arenaBlock)
+	}
+	copy(m.arena, s)
+	m.arena[len(s)] = 0
+	p := (*C.char)(unsafe.Pointer(&m.arena[0]))
+	m.arena = m.arena[n:]
 	return p
+}
+
+// styleKey is a style as converted: equal keys give equal C styles within one mount.
+type styleKey struct {
+	style          Styles
+	color, display string
+}
+
+type cStyles struct {
+	style, hover, mobile, mobileHover C.Style
+	hasHover, hasMobile               C.bool
+}
+
+// apply is Styles.apply with a cache, since many elements of a page share a style.
+func (m *mounter) apply(s *Styles, e *C.Element, color, display string) error {
+	key := styleKey{*s, color, display}
+	if c, ok := m.styles[key]; ok {
+		e.style, e.hover, e.mobile, e.mobile_hover = c.style, c.hover, c.mobile, c.mobileHover
+		e.has_hover, e.has_mobile = c.hasHover, c.hasMobile
+		return nil
+	}
+	if err := s.apply(e, color, display); err != nil {
+		return err
+	}
+	if m.styles == nil {
+		m.styles = map[styleKey]cStyles{}
+	}
+	m.styles[key] = cStyles{e.style, e.hover, e.mobile, e.mobile_hover, e.has_hover, e.has_mobile}
+	return nil
 }
 
 func (m *mounter) callback(fn func()) C.uintptr_t {
@@ -397,7 +454,7 @@ func (m *mounter) asyncTasks(tasks []*AsyncFunc, a *App) (*C.AsyncFunc, C.size_t
 }
 
 func (c *Containers) mount(e *C.Element, color string, m *mounter) error {
-	if err := c.Style.apply(e, color, "block"); err != nil {
+	if err := m.apply(&c.Style, e, color, "block"); err != nil {
 		return fmt.Errorf("%s: %w", c.name, err)
 	}
 	e.kind = c.kind
@@ -407,7 +464,7 @@ func (c *Containers) mount(e *C.Element, color string, m *mounter) error {
 }
 
 func (b *Buttons) mount(e *C.Element, color string, m *mounter) error {
-	if err := b.Style.apply(e, color, "inline"); err != nil {
+	if err := m.apply(&b.Style, e, color, "inline"); err != nil {
 		return fmt.Errorf("button %q: %w", b.Text, err)
 	}
 	e.kind = C.ELEMENT_BUTTON
@@ -422,7 +479,7 @@ func (b *Buttons) mount(e *C.Element, color string, m *mounter) error {
 }
 
 func (in *Inputs) mount(e *C.Element, color string, m *mounter) error {
-	if err := in.Style.apply(e, color, "inline"); err != nil {
+	if err := m.apply(&in.Style, e, color, "inline"); err != nil {
 		return fmt.Errorf("input %q: %w", in.Placeholder, err)
 	}
 	e.kind = C.ELEMENT_INPUT
@@ -438,7 +495,7 @@ func (in *Inputs) mount(e *C.Element, color string, m *mounter) error {
 }
 
 func (v *Vulkans) mount(e *C.Element, color string, m *mounter) error {
-	if err := v.Style.apply(e, color, "inline"); err != nil {
+	if err := m.apply(&v.Style, e, color, "inline"); err != nil {
 		return fmt.Errorf("vulkan: %w", err)
 	}
 	e.kind = C.ELEMENT_VULKAN
@@ -454,7 +511,7 @@ func (v *Vulkans) mount(e *C.Element, color string, m *mounter) error {
 }
 
 func (w *WebViews) mount(e *C.Element, color string, m *mounter) error {
-	if err := w.Style.apply(e, color, "block"); err != nil {
+	if err := m.apply(&w.Style, e, color, "block"); err != nil {
 		return fmt.Errorf("webview: %w", err)
 	}
 	e.kind = C.ELEMENT_WEBVIEW
@@ -488,7 +545,7 @@ func (w *WebViews) mount(e *C.Element, color string, m *mounter) error {
 }
 
 func (t *Texts) mount(e *C.Element, color string, m *mounter) error {
-	if err := t.Style.apply(e, color, "inline"); err != nil {
+	if err := m.apply(&t.Style, e, color, "inline"); err != nil {
 		return fmt.Errorf("text %q: %w", t.Text, err)
 	}
 	text, _ := t.current()

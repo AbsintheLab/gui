@@ -1066,3 +1066,19 @@ Next steps:
 3. `Styles.Focus`, `Focus()`, `OnFocus`; gamepad D-pad driving focus; TV text scale.
 4. Export the Container type for go doc.
 5. Android engine (phone, Wear OS, Android TV) once an NDK is available.
+
+## 2026-12-21 (run 50: faster rebuilds, go doc)
+
+Changed:
+- Linux: a rebuild of the same page (`engine_update_root`) hands the old Text/Button layouts and their measurements to the new nodes with the same kind and text (in order, 8 ahead), so unchanged text is not shaped again. C rebuild of 2000 Texts: 16-20 ms before, 0.7 ms after. Windows not done yet (DirectWrite layouts do not keep their string; needs the text stored on the node).
+- Mount: styles converted once per distinct style per mount (`mounter.apply` cache) and strings bump-allocated in 64 KB C blocks instead of one `C.CString` + release closure each. BenchmarkMount2000Texts: 1.70 ms, 513 KB, 4031 allocs before; 0.57 ms, 51 KB, 28 allocs after.
+- Adding one item to a 2000-row list: ~23 ms before this run (Go 4.5 ms + C 18 ms), ~1.3 ms of rebuild work after (Go ~0.6 ms + C 0.7 ms) plus the repaint.
+- `Container` is now the defined type (methods on `*Container`), so `go doc gui.Container` lists Div, Text, Button, Clear, Async...; one-line docs added to each.
+
+Verification: go vet, go test ./... on Linux; real window (XTest keys) to-do page adds items with identical text, keeps Input value and focus. Windows not compiled.
+
+Next steps:
+1. Windows: same layout reuse (store the wide text on the node).
+2. Incremental engine update (append/remove one subtree) to make adds O(1) instead of O(n).
+3. `Styles.Focus`, `Focus()`, `OnFocus`; gamepad D-pad driving focus.
+4. Android engine once an NDK is available.
