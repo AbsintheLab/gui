@@ -3,6 +3,7 @@
 #include <d2d1.h>
 #include <dwrite.h>
 #include <float.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -19,6 +20,7 @@
 #define UNBOUNDED 100000.0f
 #define INPUT_WIDTH 150.0f
 #define CARET_WIDTH 1.0f
+#define FOCUS_COLOR 0x2563ebffu
 #define CARET_TIMER 1
 #define VULKAN_TIMER 2
 #define VULKAN_WIDTH 300.0f
@@ -148,6 +150,7 @@ struct Ui {
     Cursor                 cursor_kind;
     HCURSOR                cursor;
     ptrdiff_t              focused;
+    ptrdiff_t              nav; // the clickable node keyboard focus is on (Tab, arrows), or -1
     bool                   has_focus;
     bool                   caret_on;
     bool                   dirty;
@@ -1525,6 +1528,7 @@ Ui *ui_create(HWND hwnd, const App *app, AsyncHandler handler, ChangeHandler cha
     ui->pressed = -1;
     ui->hot = -1;
     ui->focused = -1;
+    ui->nav = -1;
     ui->has_focus = GetFocus() == hwnd;
     ui->app_style = app->style;
     ui->app_mobile = app->mobile;
@@ -1554,8 +1558,35 @@ Ui *ui_create(HWND hwnd, const App *app, AsyncHandler handler, ChangeHandler cha
     return ui;
 }
 
-void ui_set_root(Ui *ui, const Element *children, size_t len) {
+static bool focusable(const Node *n);
+
+void ui_set_root(Ui *ui, const Element *children, size_t len, bool keep) {
+    float scroll = ui->scroll_y;
+    ptrdiff_t input_rank = -1;
+    ptrdiff_t nav_rank = -1;
+    size_t caret = 0;
+    if (keep) { // remember focus as the rank among inputs or clickables, which survives added elements
+        for (ptrdiff_t i = 0, inputs = 0, clicks = 0; i < (ptrdiff_t)ui->nodes_len; i++) {
+            const Node *n = &ui->nodes[i];
+            if (!focusable(n)) {
+                continue;
+            }
+            if (i == ui->focused) {
+                input_rank = inputs;
+                caret = n->caret;
+            }
+            if (i == ui->nav) {
+                nav_rank = clicks;
+            }
+            if (n->kind == ELEMENT_INPUT) {
+                inputs++;
+            } else {
+                clicks++;
+            }
+        }
+    }
     set_focus(ui, -1);
+    ui->nav = -1;
     if (ui->pressed >= 0) {
         ui->pressed = -1;
         ReleaseCapture();
@@ -1565,6 +1596,24 @@ void ui_set_root(Ui *ui, const Element *children, size_t len) {
     if (!build_nodes(ui, children, len)) {
         free_nodes(ui);
         fprintf(stderr, "gui: out of memory while switching pages\n");
+    }
+    if (keep) {
+        ui->scroll_y = scroll;
+        place_roots(ui);
+        for (ptrdiff_t i = 0, inputs = 0, clicks = 0; i < (ptrdiff_t)ui->nodes_len; i++) {
+            Node *n = &ui->nodes[i];
+            if (!focusable(n)) {
+                continue;
+            }
+            if (n->kind == ELEMENT_INPUT) {
+                if (inputs++ == input_rank) {
+                    n->caret = caret < n->value_len ? caret : n->value_len;
+                    set_focus(ui, i);
+                }
+            } else if (clicks++ == nav_rank) {
+                ui->nav = i;
+            }
+        }
     }
     web_sweep();
     InvalidateRect(ui->hwnd, NULL, FALSE);
@@ -1639,6 +1688,14 @@ void ui_paint(Ui *ui) {
     }
     D2D1_MATRIX_3X2_F identity = { .m11 = 1, .m22 = 1 };
     ID2D1HwndRenderTarget_SetTransform(ui->target, &identity);
+    if (ui->nav >= 0 && !ui->nodes[ui->nav].hidden) {
+        const Node *n = &ui->nodes[ui->nav];
+        float r = n->style.border_radius_top_left;
+        D2D1_ROUNDED_RECT ring = { { n->rect.left - 2.5f, n->rect.top - 2.5f, n->rect.right + 2.5f, n->rect.bottom + 2.5f }, r, r };
+        D2D1_COLOR_F c = rgba(FOCUS_COLOR);
+        ID2D1SolidColorBrush_SetColor(ui->brush, &c);
+        ID2D1HwndRenderTarget_DrawRoundedRectangle(ui->target, &ring, (ID2D1Brush *)ui->brush, 3, NULL);
+    }
 
     if (ID2D1HwndRenderTarget_EndDraw(ui->target, NULL, NULL) == D2DERR_RECREATE_TARGET) {
         release_target(ui);
@@ -1666,6 +1723,10 @@ bool ui_drag_at(Ui *ui, int x, int y) {
 }
 
 void ui_mouse_down(Ui *ui, int x, int y) {
+    if (ui->nav >= 0) {
+        ui->nav = -1;
+        InvalidateRect(ui->hwnd, NULL, FALSE);
+    }
     ptrdiff_t hit = hit_test(ui, x, y);
     if (hit >= 0 && ui->nodes[hit].kind == ELEMENT_INPUT) {
         Node *n = &ui->nodes[hit];
@@ -1764,7 +1825,105 @@ void ui_char(Ui *ui, wchar_t c) {
     input_insert(ui, n, &c, 1);
 }
 
+// Keyboard focus: Tab and Shift+Tab walk the buttons and inputs in order, arrows move to the
+// nearest one in that direction, Enter or Space clicks and Escape lets go. TV remotes and watch
+// buttons arrive as these keys.
+
+static bool focusable(const Node *n) {
+    return !n->hidden && (n->on_click || n->kind == ELEMENT_BUTTON || n->kind == ELEMENT_INPUT);
+}
+
+static void nav_set(Ui *ui, ptrdiff_t idx) {
+    if (idx >= 0 && ui->nodes[idx].kind == ELEMENT_INPUT) {
+        Node *n = &ui->nodes[idx];
+        n->caret = n->value_len;
+        set_focus(ui, idx);
+        ui->nav = -1;
+    } else {
+        set_focus(ui, -1);
+        ui->nav = idx;
+    }
+    if (idx >= 0) { // scroll it into view
+        const Node *n = &ui->nodes[idx];
+        float dy = n->rect.top < 0 ? n->rect.top - 8 : n->rect.bottom > ui->layout_h ? n->rect.bottom - ui->layout_h + 8 : 0;
+        if (dy != 0) {
+            ui->scroll_y += dy;
+            place_roots(ui);
+        }
+    }
+    InvalidateRect(ui->hwnd, NULL, FALSE);
+}
+
+static bool nav_tab(Ui *ui, bool back) {
+    ptrdiff_t len = (ptrdiff_t)ui->nodes_len;
+    ptrdiff_t from = ui->nav >= 0 ? ui->nav : ui->focused;
+    for (ptrdiff_t step = 1; step <= len; step++) {
+        ptrdiff_t i = from < 0 ? (back ? len - step : step - 1) : ((from + (back ? -step : step)) % len + len) % len;
+        if (focusable(&ui->nodes[i])) {
+            nav_set(ui, i);
+            return true;
+        }
+    }
+    return false;
+}
+
+static void nav_move(Ui *ui, int dx, int dy) {
+    const Node *f = &ui->nodes[ui->nav];
+    float fx = (f->rect.left + f->rect.right) / 2;
+    float fy = (f->rect.top + f->rect.bottom) / 2;
+    ptrdiff_t best = -1;
+    float best_score = FLT_MAX;
+    for (size_t i = 0; i < ui->nodes_len; i++) {
+        const Node *n = &ui->nodes[i];
+        if ((ptrdiff_t)i == ui->nav || !focusable(n)) {
+            continue;
+        }
+        float ox = (n->rect.left + n->rect.right) / 2 - fx;
+        float oy = (n->rect.top + n->rect.bottom) / 2 - fy;
+        float along = dx ? ox * dx : oy * dy;
+        if (along < 1) {
+            continue;
+        }
+        float score = along + 2 * fabsf(dx ? oy : ox); // prefer what is straight ahead
+        if (score < best_score) {
+            best_score = score;
+            best = (ptrdiff_t)i;
+        }
+    }
+    if (best >= 0) {
+        nav_set(ui, best);
+    }
+}
+
+static bool nav_key(Ui *ui, UINT key) {
+    if (key == VK_TAB) {
+        return nav_tab(ui, GetKeyState(VK_SHIFT) < 0);
+    }
+    if (ui->nav < 0) {
+        return false;
+    }
+    switch (key) {
+    case VK_UP:    nav_move(ui, 0, -1); return true;
+    case VK_DOWN:  nav_move(ui, 0, 1);  return true;
+    case VK_LEFT:  nav_move(ui, -1, 0); return true;
+    case VK_RIGHT: nav_move(ui, 1, 0);  return true;
+    case VK_RETURN:
+    case VK_SPACE:
+        if (ui->handler && ui->nodes[ui->nav].on_click) {
+            ui->handler(ui->nodes[ui->nav].on_click);
+        }
+        return true;
+    case VK_ESCAPE:
+        nav_set(ui, -1);
+        return true;
+    }
+    return false;
+}
+
 bool ui_key_down(Ui *ui, UINT key) {
+    if (nav_key(ui, key)) {
+        return true;
+    }
     if (ui->focused < 0) {
         return false;
     }

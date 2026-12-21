@@ -97,6 +97,7 @@ type loop struct {
 	inputs  []*Inputs
 	batch   []byte
 	dirty   atomic.Bool
+	rebuild func() // sends elements added after the mount to the window
 }
 
 var running atomic.Pointer[loop]
@@ -144,6 +145,9 @@ func (l *loop) run() {
 		for i, fn := range batch {
 			safe(fn)
 			batch[i] = nil
+		}
+		if l.rebuild != nil {
+			l.rebuild()
 		}
 		if l.dirty.Swap(false) || len(batch) > 0 {
 			l.refresh()

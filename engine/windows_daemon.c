@@ -50,6 +50,7 @@ typedef struct {
     size_t           len;
     const AsyncFunc *tasks;
     size_t           tasks_len;
+    bool             keep; // same page: keep its tasks, scroll and focus
 } RootUpdate;
 
 typedef struct {
@@ -442,10 +443,12 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         const RootUpdate *u = (const RootUpdate *)lp;
         run_posted(hwnd);
         if (w && w->ui) {
-            ui_set_root(w->ui, u->children, u->len);
-            async_scheduler_stop(w->page_async);
-            w->page_async = async_scheduler_start(u->tasks, u->tasks_len, engine_async_handler());
-            w->page_set = true;
+            ui_set_root(w->ui, u->children, u->len, u->keep);
+            if (!u->keep) {
+                async_scheduler_stop(w->page_async);
+                w->page_async = async_scheduler_start(u->tasks, u->tasks_len, engine_async_handler());
+                w->page_set = true;
+            }
             return 1;
         }
         return 0;
@@ -872,7 +875,16 @@ bool engine_set_root(Element *children, size_t len, const AsyncFunc *tasks, size
         return false;
     }
     // SendMessage blocks until the UI thread has copied the elements; it fails once the window is gone.
-    RootUpdate u = { children, len, tasks, tasks_len };
+    RootUpdate u = { children, len, tasks, tasks_len, false };
+    return SendMessageW(hwnd, WM_GUI_SET_ROOT, 0, (LPARAM)&u) == 1;
+}
+
+bool engine_update_root(Element *children, size_t len) {
+    HWND hwnd = engine_window;
+    if (!hwnd) {
+        return false;
+    }
+    RootUpdate u = { children, len, NULL, 0, true };
     return SendMessageW(hwnd, WM_GUI_SET_ROOT, 0, (LPARAM)&u) == 1;
 }
 

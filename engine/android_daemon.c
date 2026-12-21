@@ -17,6 +17,12 @@ bool engine_set_root(Element *children, size_t len, const AsyncFunc *tasks, size
     return false;
 }
 
+bool engine_update_root(Element *children, size_t len) {
+    (void)children;
+    (void)len;
+    return false;
+}
+
 bool engine_view_apply(uint64_t view_id, const Scene *additions) {
     (void)view_id;
     (void)additions;

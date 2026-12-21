@@ -49,3 +49,34 @@ func TestDisplayNone(t *testing.T) {
 		t.Fatalf("display %v / %v", m.root.style.display, m.root.mobile.display)
 	}
 }
+
+func TestAddAfterMountRebuilds(t *testing.T) {
+	a := New()
+	a.Page("/", func(c *Container) { c.Div(nil).Text(nil) })
+	a.page = "/"
+	m, err := a.mount()
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.mounted = m
+	if stale.Load() {
+		t.Fatal("building a page must not ask for a rebuild")
+	}
+	m2, err := a.mount() // a page function running again while a page is shown
+	if err != nil {
+		t.Fatal(err)
+	}
+	m2.free()
+	if stale.Load() {
+		t.Fatal("remounting must not ask for a rebuild")
+	}
+	a.pageRoot.Text(nil).SetText("added")
+	if !stale.Load() {
+		t.Fatal("an element added after the mount must ask for a rebuild")
+	}
+	stale.Store(false)
+	if a.pageRoot.Clear(); !stale.Load() || len(a.pageRoot.nodes) != 0 {
+		t.Fatal("Clear must empty the container and ask for a rebuild")
+	}
+	m.free()
+}

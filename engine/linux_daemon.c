@@ -29,6 +29,7 @@ typedef struct {
     size_t           len;
     const AsyncFunc *tasks;
     size_t           tasks_len;
+    bool             keep; // same page: keep its tasks, scroll and focus
     bool             done;
     bool             applied;
 } RootUpdate;
@@ -274,9 +275,11 @@ static gboolean on_web(gpointer data) {
 static gboolean on_set_root(gpointer data) {
     RootUpdate *u = data;
     if (engine_ui) {
-        ui_set_root(engine_ui, u->children, u->len);
-        async_scheduler_stop(page_async);
-        page_async = async_scheduler_start(u->tasks, u->tasks_len, engine_async_handler());
+        ui_set_root(engine_ui, u->children, u->len, u->keep);
+        if (!u->keep) {
+            async_scheduler_stop(page_async);
+            page_async = async_scheduler_start(u->tasks, u->tasks_len, engine_async_handler());
+        }
     }
     pthread_mutex_lock(&engine_lock);
     u->applied = engine_ui != NULL;
@@ -697,8 +700,7 @@ void engine_set_texts(const char *records, size_t size) {
     }
 }
 
-bool engine_set_root(Element *children, size_t len, const AsyncFunc *tasks, size_t tasks_len) {
-    RootUpdate u = { .children = children, .len = len, .tasks = tasks, .tasks_len = tasks_len };
+static bool set_root(RootUpdate u) {
     pthread_mutex_lock(&engine_lock);
     if (!engine_running) {
         pthread_mutex_unlock(&engine_lock);
@@ -711,6 +713,14 @@ bool engine_set_root(Element *children, size_t len, const AsyncFunc *tasks, size
     }
     pthread_mutex_unlock(&engine_lock);
     return u.applied;
+}
+
+bool engine_set_root(Element *children, size_t len, const AsyncFunc *tasks, size_t tasks_len) {
+    return set_root((RootUpdate){ .children = children, .len = len, .tasks = tasks, .tasks_len = tasks_len });
+}
+
+bool engine_update_root(Element *children, size_t len) {
+    return set_root((RootUpdate){ .children = children, .len = len, .keep = true });
 }
 
 void engine_instance(uint64_t id, int32_t op, const float *position, int32_t animation) {

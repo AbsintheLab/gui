@@ -1,4 +1,6 @@
 #include <gtk/gtk.h>
+#include <float.h>
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 #include "engine/linux/ui.h"
@@ -11,6 +13,7 @@
 #define WEBVIEW_WIDTH 300.0f
 #define WEBVIEW_HEIGHT 150.0f
 #define CARET_WIDTH 1.0f
+#define FOCUS_COLOR 0x2563ebffu
 
 typedef struct {
     float top_left;
@@ -114,6 +117,7 @@ struct Ui {
     Cursor        app_cursor;
     Cursor        cursor_kind;
     ptrdiff_t     focused;
+    ptrdiff_t     nav; // the clickable node keyboard focus is on (Tab, arrows), or -1
     bool          has_focus;
     bool          caret_on;
     guint         caret_timer;
@@ -216,7 +220,8 @@ static void rounded_rect(cairo_t *cr, Rect r, Radii rad) {
 }
 
 static PangoLayout *text_layout(Ui *ui, const char *text, size_t len) {
-    PangoLayout *layout = gtk_widget_create_pango_layout(ui->widget, NULL);
+    // One shared context: a context per layout costs memory and time on every page build.
+    PangoLayout *layout = pango_layout_new(gtk_widget_get_pango_context(ui->widget));
     pango_layout_set_text(layout, text ? text : "", text ? (int)len : 0);
     return layout;
 }
@@ -1233,6 +1238,7 @@ Ui *ui_create(GtkWidget *widget, const App *app, AsyncHandler handler, ChangeHan
     ui->pressed = -1;
     ui->hot = -1;
     ui->focused = -1;
+    ui->nav = -1;
     ui->app_style = app->style;
     ui->app_mobile = app->mobile;
     ui->app_has_mobile = app->has_mobile;
@@ -1259,14 +1265,59 @@ Ui *ui_create(GtkWidget *widget, const App *app, AsyncHandler handler, ChangeHan
     return ui;
 }
 
-void ui_set_root(Ui *ui, const Element *children, size_t len) {
+static bool focusable(const Node *n);
+
+void ui_set_root(Ui *ui, const Element *children, size_t len, bool keep) {
+    float scroll = ui->scroll_y;
+    ptrdiff_t input_rank = -1;
+    ptrdiff_t nav_rank = -1;
+    size_t caret = 0;
+    if (keep) { // remember focus as the rank among inputs or clickables, which survives added elements
+        for (ptrdiff_t i = 0, inputs = 0, clicks = 0; i < (ptrdiff_t)ui->nodes_len; i++) {
+            const Node *n = &ui->nodes[i];
+            if (!focusable(n)) {
+                continue;
+            }
+            if (i == ui->focused) {
+                input_rank = inputs;
+                caret = n->caret;
+            }
+            if (i == ui->nav) {
+                nav_rank = clicks;
+            }
+            if (n->kind == ELEMENT_INPUT) {
+                inputs++;
+            } else {
+                clicks++;
+            }
+        }
+    }
     set_focus(ui, -1);
+    ui->nav = -1;
     ui->pressed = -1;
     ui->hot = -1;
     free_nodes(ui);
     if (!build_nodes(ui, children, len)) {
         free_nodes(ui);
         fprintf(stderr, "gui: out of memory while switching pages\n");
+    }
+    if (keep) {
+        ui->scroll_y = scroll;
+        place_roots(ui);
+        for (ptrdiff_t i = 0, inputs = 0, clicks = 0; i < (ptrdiff_t)ui->nodes_len; i++) {
+            Node *n = &ui->nodes[i];
+            if (!focusable(n)) {
+                continue;
+            }
+            if (n->kind == ELEMENT_INPUT) {
+                if (inputs++ == input_rank) {
+                    n->caret = caret < n->value_len ? caret : n->value_len;
+                    set_focus(ui, i);
+                }
+            } else if (clicks++ == nav_rank) {
+                ui->nav = i;
+            }
+        }
     }
     web_sweep();
     apply_cursor(ui);
@@ -1327,6 +1378,16 @@ void ui_paint(Ui *ui, cairo_t *cr) {
         }
         draw_node(ui, cr, n);
     }
+    if (ui->nav >= 0 && !ui->nodes[ui->nav].hidden) {
+        const Node *n = &ui->nodes[ui->nav];
+        cairo_save(cr);
+        cairo_translate(cr, n->rect.left, n->rect.top);
+        rounded_rect(cr, rect(-2.5f, -2.5f, n->width + 2.5f, n->height + 2.5f), n->radii);
+        set_color(cr, FOCUS_COLOR, 1);
+        cairo_set_line_width(cr, 3);
+        cairo_stroke(cr);
+        cairo_restore(cr);
+    }
 }
 
 void ui_resize(Ui *ui, int width, int height) {
@@ -1338,6 +1399,10 @@ bool ui_drag_at(Ui *ui, float x, float y) {
 }
 
 void ui_mouse_down(Ui *ui, float x, float y) {
+    if (ui->nav >= 0) {
+        ui->nav = -1;
+        gtk_widget_queue_draw(ui->widget);
+    }
     ptrdiff_t hit = hit_test(ui, x, y);
     if (hit >= 0 && ui->nodes[hit].kind == ELEMENT_INPUT) {
         Node *n = &ui->nodes[hit];
@@ -1399,7 +1464,104 @@ void ui_set_input(Ui *ui, uintptr_t id, const char *text, size_t len) {
     ui->dirty = true;
 }
 
+// Keyboard focus: Tab and Shift+Tab walk the buttons and inputs in order, arrows move to the
+// nearest one in that direction, Enter or Space clicks and Escape lets go. TV remotes and watch
+// buttons arrive as these keys.
+
+static bool focusable(const Node *n) {
+    return !n->hidden && (n->on_click || n->kind == ELEMENT_BUTTON || n->kind == ELEMENT_INPUT);
+}
+
+static void nav_set(Ui *ui, ptrdiff_t idx) {
+    if (idx >= 0 && ui->nodes[idx].kind == ELEMENT_INPUT) {
+        Node *n = &ui->nodes[idx];
+        n->caret = n->value_len;
+        set_focus(ui, idx);
+        ui->nav = -1;
+    } else {
+        set_focus(ui, -1);
+        ui->nav = idx;
+    }
+    if (idx >= 0) { // scroll it into view
+        const Node *n = &ui->nodes[idx];
+        float dy = n->rect.top < 0 ? n->rect.top - 8 : n->rect.bottom > ui->layout_h ? n->rect.bottom - ui->layout_h + 8 : 0;
+        if (dy != 0) {
+            ui->scroll_y += dy;
+            place_roots(ui);
+        }
+    }
+    gtk_widget_queue_draw(ui->widget);
+}
+
+static bool nav_tab(Ui *ui, bool back) {
+    ptrdiff_t len = (ptrdiff_t)ui->nodes_len;
+    ptrdiff_t from = ui->nav >= 0 ? ui->nav : ui->focused;
+    for (ptrdiff_t step = 1; step <= len; step++) {
+        ptrdiff_t i = from < 0 ? (back ? len - step : step - 1) : ((from + (back ? -step : step)) % len + len) % len;
+        if (focusable(&ui->nodes[i])) {
+            nav_set(ui, i);
+            return true;
+        }
+    }
+    return false;
+}
+
+static void nav_move(Ui *ui, int dx, int dy) {
+    const Node *f = &ui->nodes[ui->nav];
+    float fx = (f->rect.left + f->rect.right) / 2;
+    float fy = (f->rect.top + f->rect.bottom) / 2;
+    ptrdiff_t best = -1;
+    float best_score = FLT_MAX;
+    for (size_t i = 0; i < ui->nodes_len; i++) {
+        const Node *n = &ui->nodes[i];
+        if ((ptrdiff_t)i == ui->nav || !focusable(n)) {
+            continue;
+        }
+        float ox = (n->rect.left + n->rect.right) / 2 - fx;
+        float oy = (n->rect.top + n->rect.bottom) / 2 - fy;
+        float along = dx ? ox * dx : oy * dy;
+        if (along < 1) {
+            continue;
+        }
+        float score = along + 2 * fabsf(dx ? oy : ox); // prefer what is straight ahead
+        if (score < best_score) {
+            best_score = score;
+            best = (ptrdiff_t)i;
+        }
+    }
+    if (best >= 0) {
+        nav_set(ui, best);
+    }
+}
+
+static bool nav_key(Ui *ui, guint key, guint state) {
+    if (key == GDK_KEY_Tab || key == GDK_KEY_ISO_Left_Tab || key == GDK_KEY_KP_Tab) {
+        return nav_tab(ui, key == GDK_KEY_ISO_Left_Tab || (state & GDK_SHIFT_MASK));
+    }
+    if (ui->nav < 0) {
+        return false;
+    }
+    switch (key) {
+    case GDK_KEY_Up:    case GDK_KEY_KP_Up:    nav_move(ui, 0, -1); return true;
+    case GDK_KEY_Down:  case GDK_KEY_KP_Down:  nav_move(ui, 0, 1);  return true;
+    case GDK_KEY_Left:  case GDK_KEY_KP_Left:  nav_move(ui, -1, 0); return true;
+    case GDK_KEY_Right: case GDK_KEY_KP_Right: nav_move(ui, 1, 0);  return true;
+    case GDK_KEY_Return: case GDK_KEY_KP_Enter: case GDK_KEY_space: case GDK_KEY_KP_Space:
+        if (ui->handler && ui->nodes[ui->nav].on_click) {
+            ui->handler(ui->nodes[ui->nav].on_click);
+        }
+        return true;
+    case GDK_KEY_Escape:
+        nav_set(ui, -1);
+        return true;
+    }
+    return false;
+}
+
 bool ui_key_press(Ui *ui, GdkEventKey *e) {
+    if (nav_key(ui, e->keyval, e->state)) {
+        return true;
+    }
     if (ui->focused < 0) {
         return false;
     }

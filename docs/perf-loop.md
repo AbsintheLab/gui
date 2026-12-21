@@ -1044,3 +1044,25 @@ Next steps:
 4. Per-Div scroll (Overflow) and a thin scrollbar; PageUp/PageDown/Home/End scroll; touch drag scroll for mobile targets.
 5. Second breakpoint (tablet) or `SetMobileWidth`; Gap/centering.
 6. Lower per-Text memory (~18 KB/Text measured): shared PangoLayout/arena; faster first frame with 5000 nodes.
+
+## 2026-12-21 (run 49: TV/watch input, runtime changes, platforms plan)
+
+Changed:
+- Keyboard focus navigation in both engines: Tab/Shift+Tab walk buttons and inputs, arrows move to the nearest one in that direction (spatial scoring), Enter/Space click, Escape lets go; focus ring; scrolls the focused element into view. This is the input model TV remotes (D-pad + OK) and watch buttons map to.
+- Elements added in callbacks after Start now show: `children.add` marks the app stale, the loop rebuilds the shown tree without re-running the page function (`engine_update_root`), keeping page Async tasks (separate `pageTasks` mounter), scroll and focus (rank among inputs/clickables). `Container.Clear()` empties a container. `Container.Async` and `Container.Do` delegate to the App.
+- docs/platforms.md: per-target engine plan (Android covers phone, Wear OS and Android TV; iOS/tvOS; watchOS subset; wasm for Tizen/webOS TVs), build tool, `gui.Authenticate` (BiometricPrompt, LAContext, Windows Hello), `gui.Request` permissions (desktop returns granted), ads (AdMob on phones, IMA on TV, none on watches/desktop).
+
+Measured: RSS 34 MB empty, 43 MB with 5000 Divs (~1.8 KB/node), 66 MB with 5000 short Texts (~4.5 KB more per Text, the PangoLayout).
+
+Verification: go vet, go test ./... on Linux (new TestAddAfterMountRebuilds, Clear). Real window (XTest keys): Tab/arrows/Enter reach and click the right grid button with the ring drawn; a to-do page adds items while its Async counter keeps running and the Input keeps its value and focus. No Android NDK or Apple toolchain on this machine; Windows not compiled.
+- Rebuild memory: Linux text layouts now share the widget's PangoContext (`pango_layout_new(gtk_widget_get_pango_context)`) instead of one context per layout. Before: RSS kept climbing on every rebuild (tester: 2000 rows 55 → 145 MB after 30 adds, 198 MB after 90). After: 2000 Texts + 150 adds plateau at ~60 MB, rebuild CPU ~30% lower (84 → 60 ticks for 30 adds).
+- `SetStyle` on Div/Text/Button/Input replaces the style live (rebuild); every Button takes keyboard focus even without OnClick; focus ring 3 px.
+
+Tester report (round 2): append one row costs ~3 ms at 10 rows, ~20 ms at 500, ~56 ms at 2000 (Go side 26-117 µs; the rest is the engine rebuilding every node). Input value, focus and scroll survive adds; Clear-and-re-add deletes; key-only TV grid navigation, scroll-into-view, Mobile-hidden sidebar and mobile-only hamburger all work. Friction: no incremental update (rebuild is O(n)), no Focus style / Focus() / OnFocus, platforms.md planned APIs not flagged (fixed), Container methods hidden from go doc.
+
+Next steps:
+1. Incremental engine updates (append/remove/restyle one subtree instead of a full rebuild) so long lists stay O(1) per change.
+2. Shared/lazy text layouts to cut the ~4.5 KB per Text; Windows DirectWrite equivalent.
+3. `Styles.Focus`, `Focus()`, `OnFocus`; gamepad D-pad driving focus; TV text scale.
+4. Export the Container type for go doc.
+5. Android engine (phone, Wear OS, Android TV) once an NDK is available.

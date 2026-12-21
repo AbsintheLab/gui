@@ -89,6 +89,10 @@ void engine_set_texts(const char *records, size_t size);
 // Blocks until the engine has copied both; false if no window is open.
 bool engine_set_root(Element *children, size_t len, const AsyncFunc *tasks, size_t tasks_len);
 
+// Swaps the window's elements for an updated copy of the same page, keeping its Async tasks,
+// scroll and focus. Blocks until the engine has copied them; false if no window is open.
+bool engine_update_root(Element *children, size_t len);
+
 // Adds a camera, lights and instances to a view that is on screen. Blocks until the engine
 // has copied them; false if no such view is on screen (the caller keeps them for the next mount).
 bool engine_view_apply(uint64_t view_id, const Scene *additions);

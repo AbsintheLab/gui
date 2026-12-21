@@ -13,7 +13,7 @@ A small native GUI library for Go: one API, a C engine per platform, no browser 
   - Linux: `gcc`, `pkg-config` and GTK 3 (Debian/Ubuntu: `sudo apt install build-essential pkg-config libgtk-3-dev`). The Vulkan headers ship with the repository. Works on X11 and Wayland. A Vulkan driver is only needed at run time to use `Vulkan()`; without it the element stays empty.
 - To use `WebView()`, the system browser engine must exist at run time (nothing to install to build): on Windows, the WebView2 Runtime (included in Windows 11 and up-to-date Windows 10); on Linux, WebKitGTK (Debian/Ubuntu: `sudo apt install libwebkit2gtk-4.1-0`). Without it the element stays empty and the reason is printed to stderr.
 - To use the `audio` package, only a sound output is needed at run time (nothing to install to build): on Windows, the system's own; on Linux, PulseAudio/PipeWire or ALSA.
-- Platforms: Windows and Linux open a window and show `Vulkan()` and `WebView()`. macOS, iOS and Android compile but do not display anything yet.
+- Platforms: Windows and Linux open a window and show `Vulkan()` and `WebView()`. macOS, iOS and Android compile but do not display anything yet. See [docs/platforms.md](docs/platforms.md) for the plan for phones, watches and TVs, biometrics, permissions and ads.
 
 The first build compiles the C engine and takes about a minute; later builds are cached and take about a second.
 
@@ -107,6 +107,9 @@ app.Page("/settings", func(c *gui.Container) {
 - The window opens on `"/"` or, without it, on the first page registered. Elements added straight to the `App` show on every page, before the page's own.
 - `Navigate(path)` rebuilds the window with that page and returns an error at once for an unknown path. State declared inside a page function starts over on every visit.
 - `c.Use(component...)` runs reusable `func(c *gui.Container)` components; each call has its own state.
+- Elements can be added in any callback after `Start`, and `Clear()` empties a container; the window updates when the callback returns and keeps the page's state, Async tasks, scroll and focus. For a list that changes, `Clear` it and add the items again from your data.
+- Inside a page or component, `c.Async` and `c.Do` are `app.Async` and `app.Do`.
+- `SetStyle(&gui.Styles{...})` on a Div, Text, Button or Input replaces its style at any time, for example to show and hide it with `Display: "none"`. Writing to the `Style` field directly after `Start` is not seen.
 
 Callbacks (`OnClick`, `OnChange`, `OnFrame`, `Async`) all run on one goroutine, so they never race each other and must not block: a `time.Sleep` there freezes the UI. To change state from another goroutine, wrap the change in `app.Do(func() { ... })`.
 
@@ -169,6 +172,9 @@ app.OnFrame(func(dt float64) {
     _, _, _, _, _ = x, y, dx, dy, wheel
 })
 ```
+### Keyboard focus (TV remotes, watches, accessibility)
+Without a mouse, Tab and Shift+Tab move the focus through buttons (with or without `OnClick`) and inputs in order, the arrow keys move it to the nearest one in that direction, Enter or Space clicks the focused button and Escape lets go. A ring marks the focused button, and the window scrolls to keep it visible. While a button has the focus, these keys go to it and not to `app.Key`; clicking with the mouse ends keyboard focus.
+
 `mouse.Lock()` hides the cursor and keeps it in the window, for cameras; `Escape` releases it. Typing into a focused `Input` does not count as key presses. Use `Click` for short taps: `Pressed` can miss a press shorter than a frame.
 
 ## Gamepads

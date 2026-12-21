@@ -9,7 +9,8 @@ typedef struct Ui Ui;
 
 Ui  *ui_create(GtkWidget *widget, const App *app, AsyncHandler handler, ChangeHandler change_handler);
 void ui_destroy(Ui *ui);
-void ui_set_root(Ui *ui, const Element *children, size_t len);
+// keep: the same page updated, so its scroll and focus stay.
+void ui_set_root(Ui *ui, const Element *children, size_t len, bool keep);
 void ui_realize(Ui *ui);
 void ui_paint(Ui *ui, cairo_t *cr);
 void ui_resize(Ui *ui, int width, int height);

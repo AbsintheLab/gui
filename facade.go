@@ -70,6 +70,8 @@ type App struct {
 	history     []string
 	mounted     *mounter
 	frame       func(dt float64)
+	pageRoot    *children   // the shown page's own elements, kept for rebuild
+	building    bool        // a page function is running inside mount
 	pointerLock bool
 	fullscreen  atomic.Bool
 }
@@ -378,6 +380,16 @@ func (af *AsyncFunc) At(times ...time.Time) *AsyncFunc {
 	return af
 }
 
+// Async is App.Async from inside a page or component: the task belongs to the shown page.
+func (c *children) Async(fn func()) *AsyncFunc {
+	return c.app.Async(fn)
+}
+
+// Do is App.Do from inside a page or component.
+func (c *children) Do(fn func()) {
+	c.app.Do(fn)
+}
+
 // Containers
 
 func (c *children) Div(style *Styles) *Containers {
@@ -404,10 +416,77 @@ func (c *children) Footer(style *Styles) *Containers {
 	return c.container(C.ELEMENT_FOOTER, "footer", style)
 }
 
+// add appends e; after the page is mounted it also makes the loop rebuild the window, so
+// elements added in a callback show up.
+func (c *children) add(e element) {
+	c.nodes = append(c.nodes, e)
+	c.changed()
+}
+
+func (c *children) changed() {
+	if a := c.app; a != nil && a.mounted != nil && !a.building {
+		markStale()
+	}
+}
+
+// stale is set when the shown elements changed after the mount (only one app runs at a time).
+var stale atomic.Bool
+
+// markStale makes the running loop send the elements to the window again after this batch.
+func markStale() {
+	stale.Store(true)
+	kick()
+}
+
+// SetStyle replaces the element's style; on screen, it applies when the callback returns.
+func (c *Containers) SetStyle(style *Styles) *Containers {
+	c.Style = checkStyle(c.name, style)
+	if running.Load() != nil {
+		markStale()
+	}
+	return c
+}
+
+// SetStyle replaces the element's style; on screen, it applies when the callback returns.
+func (b *Buttons) SetStyle(style *Styles) *Buttons {
+	b.Style = checkStyle("button", style)
+	if running.Load() != nil {
+		markStale()
+	}
+	return b
+}
+
+// SetStyle replaces the element's style; on screen, it applies when the callback returns.
+func (in *Inputs) SetStyle(style *Styles) *Inputs {
+	in.Style = checkStyle("input", style)
+	if running.Load() != nil {
+		markStale()
+	}
+	return in
+}
+
+// SetStyle replaces the element's style; on screen, it applies when the callback returns.
+func (t *Texts) SetStyle(style *Styles) *Texts {
+	t.Style = checkStyle("text", style)
+	if running.Load() != nil {
+		markStale()
+	}
+	return t
+}
+
+// Clear removes every element inside c. To show a list that changes, Clear it and add the
+// items again from your data; the window updates after the callback returns.
+func (c *children) Clear() *Container {
+	clear(c.nodes)
+	c.nodes = c.nodes[:0]
+	c.changed()
+	return c
+}
+
 func (c *children) container(kind C.ElementKind, name string, style *Styles) *Containers {
 	el := &Containers{kind: kind, name: name, Style: checkStyle(name, style)}
 	el.app = c.app
-	c.nodes = append(c.nodes, el)
+	c.add(el)
 	return el
 }
 
@@ -479,7 +558,7 @@ func (c *children) Back() {
 
 func (c *children) Button(style *Styles) *Buttons {
 	b := &Buttons{Style: checkStyle("button", style)}
-	c.nodes = append(c.nodes, b)
+	c.add(b)
 	return b
 }
 
@@ -500,7 +579,7 @@ func (b *Buttons) OnClick(fn func()) *Buttons {
 
 func (c *children) Input(style *Styles) *Inputs {
 	in := &Inputs{Style: checkStyle("input", style)}
-	c.nodes = append(c.nodes, in)
+	c.add(in)
 	return in
 }
 
@@ -535,7 +614,7 @@ func (in *Inputs) Value() string {
 // Vulkan adds a 3D view rendered with Vulkan. Without a size it is 300x150.
 func (c *children) Vulkan(style *Styles) *Vulkans {
 	v := &Vulkans{id: vulkanIDs.Add(1), Style: checkStyle("vulkan", style)}
-	c.nodes = append(c.nodes, v)
+	c.add(v)
 	return v
 }
 
@@ -583,7 +662,7 @@ func (v *Vulkans) Apply(objects ...vulkan.Object) *Vulkans {
 // element can overlap it.
 func (c *children) WebView(style *Styles) *WebViews {
 	w := &WebViews{Style: checkStyle("webview", style)}
-	c.nodes = append(c.nodes, w)
+	c.add(w)
 	return w
 }
 
@@ -620,7 +699,7 @@ func (w *WebViews) SetURL(url string) *WebViews {
 
 func (c *children) Text(style *Styles) *Texts {
 	t := &Texts{Style: checkStyle("text", style)}
-	c.nodes = append(c.nodes, t)
+	c.add(t)
 	return t
 }
 

@@ -80,6 +80,7 @@ func (a *App) Start() {
 		a.loop = newLoop()
 	}
 	a.loop.texts, a.loop.buttons, a.loop.inputs = page.texts, page.buttons, page.inputs
+	a.loop.rebuild = a.rebuild
 	a.loop.stop, a.loop.done = make(chan struct{}), make(chan struct{}) // closed by an earlier Start
 	running.Store(a.loop)
 	go a.loop.run()
@@ -190,7 +191,10 @@ func (a *App) mount() (*mounter, error) {
 	if page := a.pages[a.page]; page != nil {
 		c := &children{app: a}
 		n := len(a.asyncTasks)
+		a.building = true
 		page(c)
+		a.building = false
+		a.pageRoot = c
 		tasks = slices.Clone(a.asyncTasks[n:])
 		clear(a.asyncTasks[n:])
 		a.asyncTasks = a.asyncTasks[:n]
@@ -202,8 +206,39 @@ func (a *App) mount() (*mounter, error) {
 		m.free()
 		return nil, err
 	}
-	m.tasks, m.tasksLen = m.asyncTasks(tasks, a)
+	m.pageTasks = &mounter{}
+	m.tasks, m.tasksLen = m.pageTasks.asyncTasks(tasks, a)
 	return m, nil
+}
+
+// rebuild sends the current elements to the window again when some were added or cleared after the
+// mount. Unlike show, it keeps the page's state, Async tasks, scroll and focus.
+func (a *App) rebuild() {
+	if !stale.Swap(false) || a.mounted == nil {
+		return
+	}
+	nodes := a.nodes
+	if a.pageRoot != nil {
+		nodes = append(slices.Clip(nodes), a.pageRoot.nodes...)
+	}
+	m := &mounter{}
+	var err error
+	if m.root, m.rootLen, err = m.children(nodes, a.style.textColor(defaultColor)); err != nil {
+		m.free()
+		fmt.Fprintf(os.Stderr, "gui: adding elements: %v\n", err)
+		return
+	}
+	if !C.engine_update_root(m.root, m.rootLen) {
+		m.closeUnused(a.mounted)
+		m.free()
+		return
+	}
+	m.tasks, m.tasksLen = a.mounted.tasks, a.mounted.tasksLen
+	m.pageTasks, a.mounted.pageTasks = a.mounted.pageTasks, nil
+	a.mounted.free()
+	a.mounted.closeUnused(m)
+	a.mounted = m
+	a.loop.texts, a.loop.buttons, a.loop.inputs = m.texts, m.buttons, m.inputs
 }
 
 // show swaps the window to the page at path. It runs on the loop goroutine.
@@ -233,16 +268,17 @@ func (a *App) show(path string, push bool) {
 }
 
 type mounter struct {
-	release  []func()
-	count    uintptr
-	texts    []*Texts
-	buttons  []*Buttons
-	inputs   []*Inputs
-	owned    []*web.View
-	root     *C.Element
-	rootLen  C.size_t
-	tasks    *C.AsyncFunc
-	tasksLen C.size_t
+	release   []func()
+	count     uintptr
+	texts     []*Texts
+	buttons   []*Buttons
+	inputs    []*Inputs
+	owned     []*web.View
+	root      *C.Element
+	rootLen   C.size_t
+	pageTasks *mounter // owns the page's Async tasks, which outlive a rebuild
+	tasks     *C.AsyncFunc
+	tasksLen  C.size_t
 }
 
 func (m *mounter) free() {
@@ -250,6 +286,10 @@ func (m *mounter) free() {
 		release()
 	}
 	m.release = nil
+	if m.pageTasks != nil {
+		m.pageTasks.free()
+		m.pageTasks = nil
+	}
 }
 
 // closeUnused closes the browsers this page's elements created for themselves, except those the
@@ -325,7 +365,7 @@ func (m *mounter) asyncTasks(tasks []*AsyncFunc, a *App) (*C.AsyncFunc, C.size_t
 		fn := t.fn
 		if a != nil {
 			fn = func() {
-				if a.mounted == m {
+				if a.mounted != nil && a.mounted.pageTasks == m {
 					t.fn()
 				}
 			}

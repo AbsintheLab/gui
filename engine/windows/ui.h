@@ -9,7 +9,8 @@ typedef struct Ui Ui;
 
 Ui  *ui_create(HWND hwnd, const App *app, AsyncHandler handler, ChangeHandler change_handler, UINT dpi);
 void ui_destroy(Ui *ui);
-void ui_set_root(Ui *ui, const Element *children, size_t len);
+// keep: the same page updated, so its scroll and focus stay.
+void ui_set_root(Ui *ui, const Element *children, size_t len, bool keep);
 void ui_paint(Ui *ui);
 void ui_resize(Ui *ui, UINT width, UINT height);
 void ui_set_dpi(Ui *ui, UINT dpi);
