@@ -511,7 +511,7 @@ static bool wv_runtime(void) {
         }
     }
     if (!wv_create_env && !wv_create_env_internal) {
-        fprintf(stderr, "gui: WebView2 Runtime não encontrado; instale-o em https://developer.microsoft.com/microsoft-edge/webview2/\n");
+        fprintf(stderr, "gui: WebView2 Runtime not found; install it from https://developer.microsoft.com/microsoft-edge/webview2/\n");
         return false;
     }
     wv_runtime_state = 1;
@@ -903,7 +903,7 @@ static void wv_configure(Browser *b) {
 static HRESULT STDMETHODCALLTYPE wv_on_controller(WvHandler *h, HRESULT hr, ICoreWebView2Controller *controller) {
     Browser *b = wv_browser(h->id);
     if (FAILED(hr) || !controller) {
-        fprintf(stderr, "gui: WebView2 não criou o navegador (erro 0x%08lx)\n", (unsigned long)hr);
+        fprintf(stderr, "gui: WebView2 did not create the browser (error 0x%08lx)\n", (unsigned long)hr);
         return S_OK;
     }
     if (!b) {
@@ -957,7 +957,7 @@ static void wv_request_controller(Browser *b) {
                                       : wv_call(b->env->env, CreateCoreWebView2Controller, b->parent, h);
     wv_log("CreateCoreWebView2Controller -> 0x%08lx", (unsigned long)hr);
     if (FAILED(hr)) {
-        fprintf(stderr, "gui: WebView2 não criou o navegador (erro 0x%08lx)\n", (unsigned long)hr);
+        fprintf(stderr, "gui: WebView2 did not create the browser (error 0x%08lx)\n", (unsigned long)hr);
     }
     wv_call0(h, Release);
 }
@@ -972,7 +972,7 @@ static HRESULT STDMETHODCALLTYPE wv_on_env(WvHandler *h, HRESULT hr, ICoreWebVie
     e->waiting_len = 0;
     if (FAILED(hr) || !env) {
         e->state = WV_ENV_FAILED;
-        fprintf(stderr, "gui: WebView2 não iniciou (erro 0x%08lx)\n", (unsigned long)hr);
+        fprintf(stderr, "gui: WebView2 did not start (error 0x%08lx)\n", (unsigned long)hr);
         return S_OK;
     }
     wv_call0(env, AddRef);
@@ -1015,7 +1015,7 @@ static bool wv_env_start(WvEnv *e) {
     wv_call0(handler, Release);
     free(folder);
     if (FAILED(hr)) {
-        fprintf(stderr, "gui: WebView2 não iniciou (erro 0x%08lx)\n", (unsigned long)hr);
+        fprintf(stderr, "gui: WebView2 did not start (error 0x%08lx)\n", (unsigned long)hr);
         e->state = WV_ENV_FAILED;
         return false;
     }

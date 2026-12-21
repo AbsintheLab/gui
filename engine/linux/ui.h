@@ -18,6 +18,8 @@ void ui_mouse_up(Ui *ui, float x, float y);
 void ui_cancel_press(Ui *ui);
 void ui_mouse_move(Ui *ui, float x, float y);
 void ui_mouse_leave(Ui *ui);
+// Scrolls the window's content by wheel notches (down positive); false if it did not move.
+bool ui_scroll(Ui *ui, double notches);
 bool ui_drag_at(Ui *ui, float x, float y);
 bool ui_key_press(Ui *ui, GdkEventKey *e);
 bool ui_key_release(Ui *ui, GdkEventKey *e);

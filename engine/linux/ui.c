@@ -39,6 +39,9 @@ typedef struct {
     Style        other;
     uint8_t      hover_effect;
     bool         hovered;
+    bool         has_hover;
+    bool         hidden; // Display none, itself or an ancestor
+    Style       *alt; // the other width class's style and hover (Mobile), or NULL
     ptrdiff_t    parent;
     size_t       end;
     uintptr_t    on_click;
@@ -50,6 +53,8 @@ typedef struct {
     float        text_width;
     float        text_height;
     float        text_baseline;
+    float        natural_width; // a Text's width on one line
+    float        wrap_width;    // the width a Text wraps at, or 0
     char        *value;
     size_t       value_len;
     size_t       value_cap;
@@ -84,7 +89,16 @@ struct Ui {
     float         pad_top;
     float         pad_right;
     float         pad_bottom;
+    Style         app_style;
+    Style         app_mobile;
+    bool          app_has_mobile;
+    bool          mobile; // the nodes hold their Mobile styles
     float         layout_h;
+    float         content_h;
+    float         scroll_y;
+    float         pointer_x;
+    float         pointer_y;
+    bool          has_pointer;
     float         line_height;
     float         line_baseline;
     Node         *nodes;
@@ -221,6 +235,22 @@ static void set_text(Ui *ui, Node *n, const char *text, size_t len) {
     } else {
         n->text = text_layout(ui, text, len);
     }
+    if (n->wrap_width > 0) {
+        pango_layout_set_width(n->text, -1); // layout wraps it again to the new width
+        n->wrap_width = 0;
+    }
+    measure_text(n->text, &n->text_width, &n->text_height, &n->text_baseline);
+    n->natural_width = n->text_width;
+}
+
+// Wraps a Text at limit, or keeps it on one line if it fits.
+static void wrap_text(Node *n, float limit) {
+    float want = limit > 0 && n->natural_width > limit ? limit : 0;
+    if (!n->text || want == n->wrap_width) {
+        return;
+    }
+    n->wrap_width = want;
+    pango_layout_set_width(n->text, want > 0 ? (int)(want * PANGO_SCALE) : -1);
     measure_text(n->text, &n->text_width, &n->text_height, &n->text_baseline);
 }
 
@@ -231,6 +261,7 @@ static void init_button(Ui *ui, Node *n, const Button *b) {
 
 static void init_text(Ui *ui, Node *n, const Text *t) {
     set_text(ui, n, t->text, t->text ? strlen(t->text) : 0);
+    pango_layout_set_wrap(n->text, PANGO_WRAP_WORD_CHAR);
 }
 
 // Input
@@ -479,13 +510,19 @@ static float content_pref_width(const Ui *ui, const Node *n) {
     if (n->kind == ELEMENT_WEBVIEW) {
         return WEBVIEW_WIDTH;
     }
-    if (n->kind == ELEMENT_BUTTON || n->kind == ELEMENT_TEXT) {
+    if (n->kind == ELEMENT_TEXT) {
+        return n->natural_width;
+    }
+    if (n->kind == ELEMENT_BUTTON) {
         return n->text_width;
     }
     float widest = 0;
     float line = 0;
     for (size_t i = 0; i < n->children_len; i++) {
         const Node *c = &ui->nodes[n->children[i]];
+        if (c->style.display == DISPLAY_NONE) {
+            continue;
+        }
         float outer = c->style.margin_left + pref_width(ui, c) + c->style.margin_right;
         if (c->style.display == DISPLAY_BLOCK) {
             widest = maxf(widest, maxf(line, outer));
@@ -532,12 +569,22 @@ static void shape_node(Node *n) {
 
 static float flow(Ui *ui, const size_t *kids, size_t len, float available, float top);
 
+// A size below 0 is a percentage of the parent's content width (gui.Percent).
+static float resolve(float v, float available) {
+    return v < 0 ? -v * available / 100 : v;
+}
+
 // top is where the node's box starts in the window; only a node that fills the rest of the window's
 // height (a WebView without a Height) needs it.
 static void size_node(Ui *ui, Node *n, float available, float top) {
     const Style *s = &n->style;
 
-    float width = s->width;
+    float width = resolve(s->width, available);
+    if (n->kind == ELEMENT_TEXT) {
+        float box = width > 0 ? width : available - s->margin_left - s->margin_right;
+        float max = resolve(s->max_width, available);
+        wrap_text(n, (max > 0 ? minf(box, max) : box) - inset_x(s));
+    }
     if (width <= 0) {
         float fill = available - s->margin_left - s->margin_right;
         if (s->display == DISPLAY_BLOCK) {
@@ -545,10 +592,10 @@ static void size_node(Ui *ui, Node *n, float available, float top) {
         } else if (is_container(n)) {
             width = minf(content_pref_width(ui, n) + inset_x(s), maxf(fill, 0));
         } else {
-            width = content_pref_width(ui, n) + inset_x(s);
+            width = (n->kind == ELEMENT_TEXT ? n->text_width : content_pref_width(ui, n)) + inset_x(s);
         }
     }
-    n->width = maxf(clamp_size(width, s->min_width, s->max_width), 0);
+    n->width = maxf(clamp_size(width, resolve(s->min_width, available), resolve(s->max_width, available)), 0);
 
     float content_h = n->text_height;
     if (is_container(n)) {
@@ -568,7 +615,7 @@ static float flush_line(Ui *ui, const size_t *kids, size_t first, size_t end, fl
     float ascent = 0;
     for (size_t i = first; i < end; i++) {
         const Node *n = &ui->nodes[kids[i]];
-        if (!is_container(n)) {
+        if (!is_container(n) && n->style.display != DISPLAY_NONE) {
             ascent = maxf(ascent, n->style.margin_top + n->baseline);
         }
     }
@@ -576,6 +623,9 @@ static float flush_line(Ui *ui, const size_t *kids, size_t first, size_t end, fl
     float line_height = 0;
     for (size_t i = first; i < end; i++) {
         Node *n = &ui->nodes[kids[i]];
+        if (n->style.display == DISPLAY_NONE) {
+            continue;
+        }
         float offset = is_container(n) ? 0 : ascent - (n->style.margin_top + n->baseline);
         n->y = y + offset + n->style.margin_top;
         line_height = maxf(line_height, offset + n->style.margin_top + n->height + n->style.margin_bottom);
@@ -592,6 +642,10 @@ static float flow(Ui *ui, const size_t *kids, size_t len, float available, float
         Node *n = &ui->nodes[kids[i]];
         const Style *s = &n->style;
 
+        if (s->display == DISPLAY_NONE) {
+            n->width = n->height = 0;
+            continue;
+        }
         if (s->display == DISPLAY_BLOCK) {
             y += flush_line(ui, kids, line_first, i, y);
             size_node(ui, n, available, top + y + s->margin_top);
@@ -605,7 +659,7 @@ static float flow(Ui *ui, const size_t *kids, size_t len, float available, float
 
         size_node(ui, n, available, top + y + s->margin_top);
         float outer = s->margin_left + n->width + s->margin_right;
-        if (i > line_first && x + outer > available) {
+        if (i > line_first && x + outer > available + 0.01f) { // slack for percentages that add up to 100
             y += flush_line(ui, kids, line_first, i, y);
             x = 0;
             line_first = i;
@@ -618,6 +672,7 @@ static float flow(Ui *ui, const size_t *kids, size_t len, float available, float
 
 static void place_node(Ui *ui, Node *n, float left, float top) {
     n->rect = rect(left, top, left + n->width, top + n->height);
+    n->hidden = n->style.display == DISPLAY_NONE || (n->parent >= 0 && ui->nodes[n->parent].hidden);
     for (size_t i = 0; i < n->children_len; i++) {
         Node *c = &ui->nodes[n->children[i]];
         place_node(ui, c, n->rect.left + n->content.left + c->x, n->rect.top + n->content.top + c->y);
@@ -636,6 +691,10 @@ static void place_webviews(Ui *ui) {
         if (n->kind != ELEMENT_WEBVIEW) {
             continue;
         }
+        if (n->hidden) {
+            web_place(n->view_id, 0, 0, 0, 0);
+            continue;
+        }
         int left = webview_px(n->rect.left + n->content.left);
         int top = webview_px(n->rect.top + n->content.top);
         int right = webview_px(n->rect.left + n->content.right);
@@ -644,15 +703,26 @@ static void place_webviews(Ui *ui) {
     }
 }
 
-static void layout(Ui *ui, float client_width, float client_height) {
-    ui->layout_h = client_height;
-    float available = maxf(client_width - ui->pad_left - ui->pad_right, 0);
-    flow(ui, ui->roots, ui->roots_len, available, ui->pad_top);
+static void set_mobile(Ui *ui, bool mobile);
+
+// Places the top-level nodes at the current scroll, which it first keeps inside the content.
+static void place_roots(Ui *ui) {
+    ui->scroll_y = minf(maxf(ui->scroll_y, 0), maxf(ui->content_h - ui->layout_h, 0));
     for (size_t i = 0; i < ui->roots_len; i++) {
         Node *n = &ui->nodes[ui->roots[i]];
-        place_node(ui, n, ui->pad_left + n->x, ui->pad_top + n->y);
+        place_node(ui, n, ui->pad_left + n->x, ui->pad_top + n->y - ui->scroll_y);
     }
     place_webviews(ui);
+}
+
+static void layout(Ui *ui, float client_width, float client_height) {
+    if ((client_width <= GUI_MOBILE_WIDTH) != ui->mobile) {
+        set_mobile(ui, !ui->mobile);
+    }
+    ui->layout_h = client_height;
+    float available = maxf(client_width - ui->pad_left - ui->pad_right, 0);
+    ui->content_h = ui->pad_top + flow(ui, ui->roots, ui->roots_len, available, ui->pad_top) + ui->pad_bottom;
+    place_roots(ui);
 }
 
 static float client_width(Ui *ui) {
@@ -717,9 +787,19 @@ static bool add_elements(Ui *ui, const Element *elements, size_t len, size_t *ou
         n->style = e->style;
         n->parent = parent;
         n->end = idx + 1;
+        n->has_hover = e->has_hover;
         if (e->has_hover) {
             n->other = e->hover;
             n->hover_effect = hover_effect(&e->style, &e->hover);
+        }
+        if (e->has_mobile) {
+            n->alt = malloc(2 * sizeof(*n->alt));
+            if (!n->alt) {
+                return false;
+            }
+            n->alt[0] = e->mobile;
+            n->alt[1] = e->has_hover ? e->mobile_hover : e->mobile;
+            ui->track = ui->track || e->has_hover;
         }
         if (n->hover_effect || n->style.cursor != CURSOR_AUTO || n->kind == ELEMENT_INPUT) {
             ui->track = true;
@@ -891,7 +971,7 @@ static ptrdiff_t hit_test(Ui *ui, float x, float y) {
     for (size_t i = ui->nodes_len; i-- > 0;) {
         size_t idx = ui->order[i];
         const Node *n = &ui->nodes[idx];
-        if (x < n->rect.left || x >= n->rect.right || y < n->rect.top || y >= n->rect.bottom) {
+        if (n->hidden || x < n->rect.left || x >= n->rect.right || y < n->rect.top || y >= n->rect.bottom) {
             continue;
         }
         if (n->radii.top_left <= 0 && n->radii.top_right <= 0 && n->radii.bottom_left <= 0 && n->radii.bottom_right <= 0) {
@@ -1013,6 +1093,48 @@ static void set_hot(Ui *ui, ptrdiff_t hot) {
     }
 }
 
+static void apply_app_style(Ui *ui, const Style *s) {
+    ui->background = s->background_color;
+    ui->pad_left = s->padding_left;
+    ui->pad_top = s->padding_top;
+    ui->pad_right = s->padding_right;
+    ui->pad_bottom = s->padding_bottom;
+    ui->app_cursor = s->cursor;
+    ui->app_drag = s->drag != 0;
+}
+
+// Swaps every node between its desktop and Mobile styles, keeping what is hovered.
+static void set_mobile(Ui *ui, bool mobile) {
+    ui->mobile = mobile;
+    apply_app_style(ui, mobile && ui->app_has_mobile ? &ui->app_mobile : &ui->app_style);
+    bool any = false;
+    for (size_t i = 0; i < ui->nodes_len; i++) {
+        Node *n = &ui->nodes[i];
+        if (!n->alt) {
+            continue;
+        }
+        any = true;
+        Style normal = n->hovered ? n->other : n->style;
+        Style hover = n->hovered ? n->style : n->other;
+        Style next = n->alt[0];
+        Style next_hover = n->alt[1];
+        n->alt[0] = normal;
+        n->alt[1] = n->has_hover ? hover : normal;
+        n->hover_effect = n->has_hover ? hover_effect(&next, &next_hover) : 0;
+        n->hovered = n->hovered && n->hover_effect;
+        n->style = n->hovered ? next_hover : next;
+        n->other = n->hovered ? next : next_hover;
+    }
+    if (any) {
+        sort_by_z(ui);
+    }
+    Cursor c = cursor_at(ui, ui->hot);
+    if (c != ui->cursor_kind) {
+        ui->cursor_kind = c;
+        apply_cursor(ui);
+    }
+}
+
 static void free_nodes(Ui *ui) {
     for (size_t i = 0; i < ui->nodes_len; i++) {
         Node *n = &ui->nodes[i];
@@ -1031,6 +1153,7 @@ static void free_nodes(Ui *ui) {
         }
         free(n->children);
         free(n->value);
+        free(n->alt);
     }
     free(ui->nodes);
     free(ui->order);
@@ -1074,7 +1197,11 @@ static void sync_vulkan_tick(Ui *ui) {
 
 // Copies everything it needs out of elements, so the caller may free them afterwards.
 static bool build_nodes(Ui *ui, const Element *elements, size_t len) {
-    ui->track = ui->app_cursor != CURSOR_AUTO;
+    // New nodes hold their desktop styles; layout switches them if the window is narrow.
+    ui->mobile = false;
+    apply_app_style(ui, &ui->app_style);
+    ui->scroll_y = 0;
+    ui->track = ui->app_cursor != CURSOR_AUTO || (ui->app_has_mobile && ui->app_mobile.cursor != CURSOR_AUTO);
     size_t total = count_elements(elements, len);
     if (total > 0) {
         ui->nodes = calloc(total, sizeof(*ui->nodes));
@@ -1106,11 +1233,10 @@ Ui *ui_create(GtkWidget *widget, const App *app, AsyncHandler handler, ChangeHan
     ui->pressed = -1;
     ui->hot = -1;
     ui->focused = -1;
-    ui->background = app->style.background_color;
-    ui->pad_left = app->style.padding_left;
-    ui->pad_top = app->style.padding_top;
-    ui->pad_right = app->style.padding_right;
-    ui->pad_bottom = app->style.padding_bottom;
+    ui->app_style = app->style;
+    ui->app_mobile = app->mobile;
+    ui->app_has_mobile = app->has_mobile;
+    apply_app_style(ui, &ui->app_style);
 
     ui->im = gtk_im_multicontext_new();
     g_signal_connect(ui->im, "commit", G_CALLBACK(im_commit), ui);
@@ -1124,8 +1250,6 @@ Ui *ui_create(GtkWidget *widget, const App *app, AsyncHandler handler, ChangeHan
     measure_text(probe, &width, &ui->line_height, &ui->line_baseline);
     g_object_unref(probe);
 
-    ui->app_cursor = app->style.cursor;
-    ui->app_drag = app->style.drag != 0;
     ui->transparent = app->transparent;
     ui->fps = app->fps > 0 ? app->fps : 0;
     if (!build_nodes(ui, app->children, app->children_len)) {
@@ -1142,7 +1266,7 @@ void ui_set_root(Ui *ui, const Element *children, size_t len) {
     free_nodes(ui);
     if (!build_nodes(ui, children, len)) {
         free_nodes(ui);
-        fprintf(stderr, "gui: sem memória para trocar de página\n");
+        fprintf(stderr, "gui: out of memory while switching pages\n");
     }
     web_sweep();
     apply_cursor(ui);
@@ -1194,6 +1318,9 @@ void ui_paint(Ui *ui, cairo_t *cr) {
     cairo_clip_extents(cr, &cx1, &cy1, &cx2, &cy2);
     for (size_t i = 0; i < ui->nodes_len; i++) {
         Node *n = &ui->nodes[ui->order[i]];
+        if (n->hidden) {
+            continue;
+        }
         if (n->kind != ELEMENT_VULKAN &&
             (n->rect.right < cx1 || n->rect.left > cx2 || n->rect.bottom < cy1 || n->rect.top > cy2)) {
             continue;
@@ -1323,6 +1450,9 @@ void ui_window_focus(Ui *ui, bool focused) {
 }
 
 void ui_mouse_move(Ui *ui, float x, float y) {
+    ui->pointer_x = x;
+    ui->pointer_y = y;
+    ui->has_pointer = true;
     if (!ui->track) {
         return;
     }
@@ -1330,7 +1460,22 @@ void ui_mouse_move(Ui *ui, float x, float y) {
 }
 
 void ui_mouse_leave(Ui *ui) {
+    ui->has_pointer = false;
     set_hot(ui, -1);
+}
+
+bool ui_scroll(Ui *ui, double notches) {
+    float before = ui->scroll_y;
+    ui->scroll_y += (float)notches * ui->line_height * 3;
+    place_roots(ui);
+    if (ui->scroll_y == before) {
+        return false;
+    }
+    if (ui->has_pointer && ui->track) {
+        set_hot(ui, hit_test(ui, ui->pointer_x, ui->pointer_y));
+    }
+    gtk_widget_queue_draw(ui->widget);
+    return true;
 }
 
 void ui_instance(Ui *ui, uint64_t id, int32_t op, const float *position, int32_t animation) {

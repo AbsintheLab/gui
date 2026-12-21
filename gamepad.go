@@ -131,7 +131,7 @@ type Gamepad struct {
 // Gamepad returns the controller in a slot, from 0 to 3. It may be connected or not.
 func (a *App) Gamepad(index int) Gamepad {
 	if index < 0 || index >= maxGamepads {
-		panic(fmt.Sprintf("gui: Gamepad: o índice %d não existe (use 0 a %d)", index, maxGamepads-1))
+		panic(fmt.Sprintf("gui: Gamepad: there is no pad %d (use 0 to %d)", index, maxGamepads-1))
 	}
 	return Gamepad{index}
 }
@@ -149,7 +149,7 @@ func (g Gamepad) Connected() bool {
 func (g Gamepad) Key(name string) Key {
 	b := slices.Index(padButtons[:], lowerKey(name))
 	if b < 0 {
-		panic(fmt.Sprintf("gui: Gamepad.Key: o botão %q não existe", name))
+		panic(fmt.Sprintf("gui: Gamepad.Key: there is no button named %q", name))
 	}
 	return Key{padKeys[g.index][b]}
 }

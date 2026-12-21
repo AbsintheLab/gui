@@ -1021,3 +1021,26 @@ Próximos passos:
 7. go-only: ring C→Go ligado ao evq, C bloqueante sem cgo, Windows em Go puro.
 
 Nota (execução 47): o push na main foi recusado (HTTP 403); o commit foi para o branch perf/loop. A tag v0.1.0 não foi publicada, para não fixar no proxy do Go um commit que não está na main. Quando a main aceitar o merge, criar a v0.1.0 (mudanças desde a v0.0.1 incluem funcionalidades).
+
+## 2026-12-21 (run 48: responsive layout)
+
+Changed:
+- Window-level vertical scroll (wheel/touchpad) when content is taller than the window; scroll only re-places nodes (no reflow). Linux and Windows (`ui_scroll`).
+- `Styles.Mobile`: merged over the style while the window is <= `gui.MobileWidth` (600) px wide, also on the App style. Switched in C during layout (node keeps the other class's style+hover in a lazily allocated `alt`), no remount. Hover state is kept across switches.
+- `gui.Percent(p)` for Width/MinWidth/MaxWidth (encoded as a negative value, resolved against the parent's content width).
+- `Text` word-wraps to the available width (Pango WORD_CHAR on Linux, DirectWrite WRAP on Windows); natural width kept for shrink-to-fit.
+- `Display: "none"`: takes no space, not drawn, not hit, WebViews inside are hidden.
+- Windows paint culls off-screen nodes (Linux already did). Windows `Button.SetText` after Start kept losing center alignment: fixed.
+- All panic/error/stderr messages and the README are now English.
+
+Verification: go vet, go build, go test ./... on Linux (new mobile_test.go). Real window on Linux (XWayland, xwd captures): breakpoint, percent columns, wrap, Display none and wheel scroll (XTest) render correctly at 390 and 1000 px. Windows NOT compiled (no mingw on this machine) — reviewed by hand only.
+
+Tester report (black-box, README + go doc only): binary 4.9 MB (2.7 stripped), cold build 90 s, cached ~1 s, idle RSS 34 MB / 0 CPU, OnFrame 60 fps ~5% CPU, 2000 Texts 70 MB, 5000 Texts 126 MB and ~1 s to first frame; scrolling 2000 Texts ~4% CPU. Mobile/Percent/scroll and live resize switch work; 3-column Percent(33.33) grid stacks at 390. Bugs: elements added inside callbacks after Start never appear (only Navigate rebuilds); negative Width silently a percent (now documented); Percent on margins silently negative; same Page path registered twice accepted. Friction: Button/Input without default look, no font size/weight/align, no inner scroll containers/scrollbar, no checkbox/select/textarea/password/Enter submit, no Div OnClick/Gap/centering, single breakpoint, `gui.Container` methods hidden from go doc (alias of unexported type), Bind of a copy goes stale.
+
+Next steps:
+1. Default look for Button/Input (border, padding) so raw elements are usable; font size/weight/align in Styles.
+2. Dynamic children (add/remove after Start) or a documented `Refresh()` that remounts the current page preserving Input values.
+3. Export the Container type so `go doc` shows its methods; doc for Bind-by-pointer.
+4. Per-Div scroll (Overflow) and a thin scrollbar; PageUp/PageDown/Home/End scroll; touch drag scroll for mobile targets.
+5. Second breakpoint (tablet) or `SetMobileWidth`; Gap/centering.
+6. Lower per-Text memory (~18 KB/Text measured): shared PangoLayout/arena; faster first frame with 5000 nodes.

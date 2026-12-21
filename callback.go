@@ -358,7 +358,7 @@ func (a *App) Key(name string) Key {
 		key = a
 	}
 	if !validKey(key) {
-		panic(fmt.Sprintf("gui: Key: a tecla %q não existe", name))
+		panic(fmt.Sprintf("gui: Key: there is no key named %q", name))
 	}
 	return Key{key}
 }

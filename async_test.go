@@ -100,19 +100,22 @@ func TestNavigateUnknown(t *testing.T) {
 func TestInvalidValuesPanic(t *testing.T) {
 	nan := float32(math.NaN())
 	cases := map[string]func(a *App){
-		"Page nil":        func(a *App) { a.Page("/", nil) },
-		"Async nil":       func(a *App) { a.Async(nil) },
-		"SetSize 0":       func(a *App) { a.SetSize(0, 100) },
-		"SetSize NaN":     func(a *App) { a.SetSize(100, nan) },
-		"SetMaxWidth -1":  func(a *App) { a.SetMaxWidth(-1) },
-		"SetFPS -1":       func(a *App) { a.SetFPS(-1) },
-		"Div display":     func(a *App) { a.Div(&Styles{Display: "flex"}) },
-		"Div width":       func(a *App) { a.Div(&Styles{Width: -1}) },
-		"Text padding":    func(a *App) { a.Text(&Styles{PaddingTop: nan}) },
-		"Button hover":    func(a *App) { a.Button(&Styles{Hover: &Styles{Width: -1}}) },
-		"SetStyle color":  func(a *App) { a.SetStyle(&Styles{BackgroundColor: "#12"}) },
-		"Vulkan SetSize":  func(a *App) { a.Vulkan(nil).SetSize(-5, 10) },
-		"WebView SetSize": func(a *App) { a.WebView(nil).SetSize(10, float32(math.Inf(1))) },
+		"Page nil":         func(a *App) { a.Page("/", nil) },
+		"Async nil":        func(a *App) { a.Async(nil) },
+		"SetSize 0":        func(a *App) { a.SetSize(0, 100) },
+		"SetSize NaN":      func(a *App) { a.SetSize(100, nan) },
+		"SetMaxWidth -1":   func(a *App) { a.SetMaxWidth(-1) },
+		"SetFPS -1":        func(a *App) { a.SetFPS(-1) },
+		"Div display":      func(a *App) { a.Div(&Styles{Display: "flex"}) },
+		"Div height":       func(a *App) { a.Div(&Styles{Height: -1}) },
+		"Mobile height":    func(a *App) { a.Div(&Styles{Mobile: &Styles{Height: -1}}) },
+		"Percent 0":        func(a *App) { Percent(0) },
+		"SetStyle Percent": func(a *App) { a.SetStyle(&Styles{Width: Percent(50)}) },
+		"Text padding":     func(a *App) { a.Text(&Styles{PaddingTop: nan}) },
+		"Button hover":     func(a *App) { a.Button(&Styles{Hover: &Styles{Height: -1}}) },
+		"SetStyle color":   func(a *App) { a.SetStyle(&Styles{BackgroundColor: "#12"}) },
+		"Vulkan SetSize":   func(a *App) { a.Vulkan(nil).SetSize(-5, 10) },
+		"WebView SetSize":  func(a *App) { a.WebView(nil).SetSize(10, float32(math.Inf(1))) },
 	}
 	for name, fn := range cases {
 		func() {

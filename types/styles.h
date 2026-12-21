@@ -4,9 +4,13 @@
 
 #include <stdint.h>
 
+// A window this many logical pixels wide or narrower uses the Mobile styles (gui.MobileWidth).
+#define GUI_MOBILE_WIDTH 600.0f
+
 typedef enum {
     DISPLAY_INLINE,
     DISPLAY_BLOCK,
+    DISPLAY_NONE, // takes no space and is not drawn, nor what is inside it
 } Display;
 
 typedef enum {
@@ -27,6 +31,7 @@ typedef enum {
     CURSOR_NONE,
 } Cursor;
 
+// width, min_width and max_width below 0 are a percentage of the parent's content width (gui.Percent).
 typedef struct {
     Display display;
     float width;

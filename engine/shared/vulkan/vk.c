@@ -683,7 +683,7 @@ static bool context_acquire(void) {
     if (!context_init()) {
         context_release();
         vk_failed = true;
-        fprintf(stderr, "gui: Vulkan indisponível, elementos Vulkan ficarão vazios\n");
+        fprintf(stderr, "gui: Vulkan is unavailable, Vulkan elements stay empty\n");
         return false;
     }
     vk.refs = 1;

@@ -30,6 +30,9 @@ typedef struct Element {
     Style           style;
     Style           hover;
     bool            has_hover;
+    Style           mobile;       // style and hover while the window is narrow, if has_mobile
+    Style           mobile_hover;
+    bool            has_mobile;
     Button          button;
     Input           input;
     Text            text;

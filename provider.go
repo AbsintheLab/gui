@@ -34,7 +34,7 @@ var startActive, closeEarly atomic.Bool
 
 func (a *App) Start() {
 	if !startActive.CompareAndSwap(false, true) {
-		panic("gui: Start já está em execução")
+		panic("gui: Start is already running")
 	}
 	defer func() { closeEarly.Store(false); startActive.Store(false) }()
 	if closeEarly.Swap(false) {
@@ -48,6 +48,15 @@ func (a *App) Start() {
 		panic(fmt.Sprintf("gui: app: %v", err))
 	}
 	a.c.style = style
+	if a.style.Mobile != nil {
+		m := a.style
+		m.merge(*a.style.Mobile)
+		m.Mobile = nil
+		if a.c.mobile, err = m.toC(defaultColor, "block"); err != nil {
+			panic(fmt.Sprintf("gui: app: mobile: %v", err))
+		}
+		a.c.has_mobile = true
+	}
 
 	if a.page == "" && len(a.pages) > 0 {
 		a.page = a.first
@@ -115,7 +124,7 @@ func init() {
 		unsafe.Sizeof(C.ModelDraw{}), unsafe.Sizeof(C.ModelTexture{}),
 	}
 	if !slices.Equal(mine, scene.Layout()) {
-		panic("gui: internal/scene foi compilado com headers C antigos (cache do Go desatualizado); rode `go clean -cache` e compile de novo")
+		panic("gui: internal/scene was built with old C headers (stale Go cache); run `go clean -cache` and build again")
 	}
 	scene.OnInstance = func(id uint64, op int32, position [3]float32, animation int32) {
 		p := [3]C.float{C.float(position[0]), C.float(position[1]), C.float(position[2])}
@@ -130,12 +139,12 @@ func init() {
 		C.WEB_ADD_SCRIPT != web.OpAddScript || C.WEB_BRIDGE != web.OpBridge || C.WEB_CLOSE != web.OpClose ||
 		C.WEB_EVENT_MESSAGE != web.EventMessage || C.WEB_EVENT_URL != web.EventURL ||
 		C.WEB_EVENT_CREATED != web.EventCreated {
-		panic("gui: internal/web e os headers C do webview não combinam; rode `go clean -cache` e compile de novo")
+		panic("gui: internal/web does not match the webview C headers; run `go clean -cache` and build again")
 	}
 	if C.AUDIO_PLAY != sound.OpPlay || C.AUDIO_RESUME != sound.OpResume || C.AUDIO_PAUSE != sound.OpPause ||
 		C.AUDIO_STOP != sound.OpStop || C.AUDIO_LOOP != sound.OpLoop || C.AUDIO_VOLUME != sound.OpVolume ||
 		C.AUDIO_CLOSE != sound.OpClose {
-		panic("gui: internal/sound e os headers C do áudio não combinam; rode `go clean -cache` e compile de novo")
+		panic("gui: internal/sound does not match the audio C headers; run `go clean -cache` and build again")
 	}
 	sound.OnLoad = func(id uint64, path string, stream bool) error {
 		var msg *C.char

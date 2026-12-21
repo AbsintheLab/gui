@@ -18,6 +18,8 @@ void ui_mouse_up(Ui *ui, int x, int y);
 void ui_cancel_press(Ui *ui);
 void ui_mouse_move(Ui *ui, int x, int y);
 void ui_mouse_leave(Ui *ui);
+// Scrolls the window's content by wheel notches (down positive); false if it did not move.
+bool ui_scroll(Ui *ui, double notches);
 void ui_char(Ui *ui, wchar_t c);
 bool ui_key_down(Ui *ui, UINT key);
 bool ui_input_focused(Ui *ui);

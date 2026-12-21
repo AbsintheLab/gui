@@ -170,6 +170,21 @@ type Styles struct {
 	Cursor                string
 	Drag                  bool // dragging it moves the window; buttons and inputs inside keep working
 	Hover                 *Styles
+	// Mobile is merged over this style while the window is at most MobileWidth pixels wide, so
+	// one layout serves a desktop window and a phone screen. Its own Hover applies on top of Hover.
+	Mobile *Styles
+}
+
+// MobileWidth is the widest window, in logical pixels, that uses Styles.Mobile.
+const MobileWidth = 600
+
+// Percent returns a Width, MinWidth or MaxWidth that is p percent of the parent's content width
+// (of the window, minus its padding, for top-level elements). It panics unless p is finite and above 0.
+func Percent(p float32) float32 {
+	if !(p > 0) || !finite(p) {
+		panic(fmt.Sprintf("gui: Percent(%v): use a finite number above 0", p))
+	}
+	return -p
 }
 
 // Main
@@ -196,6 +211,11 @@ func (a *App) SetTitle(title string) *App {
 
 func (a *App) SetStyle(style *Styles) *App {
 	if style != nil {
+		for _, s := range []*Styles{style, style.Mobile} {
+			if s != nil && (s.Width < 0 || s.MinWidth < 0 || s.MaxWidth < 0) {
+				panic("gui: SetStyle: the window's size cannot be a Percent")
+			}
+		}
 		a.style.merge(checkStyle("SetStyle", style))
 	}
 	return a
@@ -204,7 +224,7 @@ func (a *App) SetStyle(style *Styles) *App {
 // SetSize panics unless both sides are finite and above 0.
 func (a *App) SetSize(width, height float32) *App {
 	if !(width > 0 && height > 0) || !finite(width) || !finite(height) {
-		panic(fmt.Sprintf("gui: SetSize(%v, %v): largura e altura precisam ser números finitos maiores que 0", width, height))
+		panic(fmt.Sprintf("gui: SetSize(%v, %v): width and height must be finite numbers above 0", width, height))
 	}
 	a.style.Width = width
 	a.style.Height = height
@@ -238,7 +258,7 @@ func finite(v float32) bool {
 // checkSize panics unless v is finite and not negative (0 = automatic).
 func checkSize(where string, v float32) float32 {
 	if !(v >= 0) || !finite(v) {
-		panic(fmt.Sprintf("gui: %s(%v): use um número finito >= 0", where, v))
+		panic(fmt.Sprintf("gui: %s(%v): use a finite number >= 0", where, v))
 	}
 	return v
 }
@@ -310,7 +330,7 @@ func (a *App) Maximize() {
 // the rate of OnFrame. 0, the default, follows the display (60 for OnFrame). Negative panics.
 func (a *App) SetFPS(fps int) *App {
 	if fps < 0 {
-		panic(fmt.Sprintf("gui: SetFPS(%d): use 0 (automático) ou um valor positivo", fps))
+		panic(fmt.Sprintf("gui: SetFPS(%d): use 0 (automatic) or a positive value", fps))
 	}
 	a.c.fps = C.int32_t(min(fps, 1000))
 	return a
@@ -329,7 +349,7 @@ func (a *App) OnFrame(fn func(dt float64)) *App {
 // shown and starts over on every visit; outside a page, it runs while the window is open.
 func (a *App) Async(fn func()) *AsyncFunc {
 	if fn == nil {
-		panic("gui: Async(nil): passe uma função")
+		panic("gui: Async(nil): pass a function")
 	}
 	task := &AsyncFunc{
 		fn: fn,
@@ -415,7 +435,7 @@ func (c *children) Use(components ...ComponentFunc) *Container {
 // Elements added straight to the App show on every page, before the page's own elements.
 func (a *App) Page(path string, page ComponentFunc) *App {
 	if page == nil {
-		panic(fmt.Sprintf("gui: Page(%q, nil): passe a função da página", path))
+		panic(fmt.Sprintf("gui: Page(%q, nil): pass the page function", path))
 	}
 	if a.pages == nil {
 		a.pages = map[string]ComponentFunc{}
@@ -429,7 +449,7 @@ func (a *App) Page(path string, page ComponentFunc) *App {
 // It returns an error at once, and changes nothing, if no page has that path.
 func (a *App) Navigate(path string) error {
 	if _, ok := a.pages[path]; !ok {
-		return fmt.Errorf("gui: Navigate: página %q não registrada (use app.Page)", path)
+		return fmt.Errorf("gui: Navigate: no page %q (register it with app.Page)", path)
 	}
 	a.loop.post(func() { a.show(path, true) })
 	return nil
@@ -614,7 +634,7 @@ func (t *Texts) SetText(text string) *Texts {
 
 func (t *Texts) Bind(ptr any) *Texts {
 	if v := reflect.ValueOf(ptr); v.Kind() == reflect.Pointer && v.IsNil() {
-		panic(fmt.Sprintf("gui: Bind recebeu um ponteiro nil (%T)", ptr))
+		panic(fmt.Sprintf("gui: Bind got a nil pointer (%T)", ptr))
 	}
 	switch p := ptr.(type) {
 	case *string:
@@ -650,7 +670,7 @@ func (t *Texts) Bind(ptr any) *Texts {
 	default:
 		v := reflect.ValueOf(ptr)
 		if v.Kind() != reflect.Pointer || v.IsNil() {
-			panic(fmt.Sprintf("gui: Bind precisa de um ponteiro, ex.: Bind(&valor), recebeu %T", ptr))
+			panic(fmt.Sprintf("gui: Bind needs a pointer, e.g. Bind(&value), got %T", ptr))
 		}
 		elem := v.Elem()
 		if !elem.Type().Implements(stringerType) && !elem.Type().Implements(errorType) {
@@ -818,33 +838,59 @@ func (s Styles) toC(inheritedColor, defaultDisplay string) (C.Style, error) {
 }
 
 func (s *Styles) apply(e *C.Element, inheritedColor, defaultDisplay string) error {
-	style, err := s.toC(inheritedColor, defaultDisplay)
-	if err != nil {
+	var mobileHover *Styles
+	if s.Mobile != nil {
+		mobileHover = s.Mobile.Hover
+	}
+	hasHover := s.Hover != nil || mobileHover != nil
+	var err error
+	if e.style, e.hover, err = s.withHover(nil, hasHover, inheritedColor, defaultDisplay); err != nil {
 		return err
 	}
-	e.style = style
-	if s.Hover == nil {
+	e.has_hover = C.bool(hasHover)
+	if s.Mobile == nil {
 		return nil
 	}
-	h := *s
-	h.merge(*s.Hover)
-	h.Hover = nil
-	if e.hover, err = h.toC(inheritedColor, defaultDisplay); err != nil {
-		return fmt.Errorf("hover: %w", err)
+	m := *s
+	m.merge(*s.Mobile)
+	m.Hover = s.Hover
+	if e.mobile, e.mobile_hover, err = m.withHover(mobileHover, hasHover, inheritedColor, defaultDisplay); err != nil {
+		return fmt.Errorf("mobile: %w", err)
 	}
-	e.has_hover = true
+	e.has_mobile = true
 	return nil
 }
 
-// checkSizes rejects NaN, infinities and negative sizes; only margins may be negative.
+// withHover converts s and, when hasHover, s with its Hover and then extra merged on top.
+func (s Styles) withHover(extra *Styles, hasHover bool, inheritedColor, defaultDisplay string) (C.Style, C.Style, error) {
+	h := s
+	s.Hover, s.Mobile = nil, nil
+	style, err := s.toC(inheritedColor, defaultDisplay)
+	if err != nil || !hasHover {
+		return style, style, err
+	}
+	for _, layer := range []*Styles{h.Hover, extra} {
+		if layer != nil {
+			s.merge(*layer)
+		}
+	}
+	s.Hover, s.Mobile = nil, nil
+	hover, err := s.toC(inheritedColor, defaultDisplay)
+	if err != nil {
+		return style, style, fmt.Errorf("hover: %w", err)
+	}
+	return style, hover, nil
+}
+
+// checkSizes rejects NaN, infinities and negative sizes; only margins and widths (Percent) may be negative.
 func (s *Styles) checkSizes() error {
 	ok := true
-	for _, v := range [...]float32{s.Width, s.Height, s.MinWidth, s.MinHeight, s.MaxWidth, s.MaxHeight,
+	for _, v := range [...]float32{s.Height, s.MinHeight, s.MaxHeight,
 		s.BorderSize, s.BorderRadiusUpLeft, s.BorderRadiusUpRight, s.BorderRadiusDownLeft, s.BorderRadiusDownRight,
 		s.PaddingTop, s.PaddingRight, s.PaddingLeft, s.PaddingDown} {
 		ok = ok && v >= 0 && finite(v)
 	}
-	for _, v := range [...]float32{s.MarginTop, s.MarginLeft, s.MarginRight, s.MarginDown} {
+	for _, v := range [...]float32{s.MarginTop, s.MarginLeft, s.MarginRight, s.MarginDown, s.Width, s.MinWidth, s.MaxWidth} {
 		ok = ok && finite(v)
 	}
 	if ok {
@@ -858,8 +904,11 @@ func (s *Styles) checkSizes() error {
 		}
 		x := float32(f.Float())
 		name := v.Type().Field(i).Name
-		if !finite(x) || (x < 0 && !strings.HasPrefix(name, "Margin")) {
-			return fmt.Errorf("%s: %w %v (use um número finito >= 0)", name, errInvalidSize, x)
+		if !finite(x) || (x < 0 && !strings.HasPrefix(name, "Margin") && !strings.HasSuffix(name, "Width")) {
+			if x < 0 {
+				return fmt.Errorf("%s: %w %v (use a finite number >= 0; Percent works only for Width, MinWidth and MaxWidth)", name, errInvalidSize, x)
+			}
+			return fmt.Errorf("%s: %w %v (use a finite number >= 0)", name, errInvalidSize, x)
 		}
 	}
 	return nil
@@ -875,8 +924,10 @@ func parseDisplay(s, fallback string) (C.Display, error) {
 		return C.DISPLAY_INLINE, nil
 	case "block":
 		return C.DISPLAY_BLOCK, nil
+	case "none":
+		return C.DISPLAY_NONE, nil
 	}
-	return 0, fmt.Errorf("display: %w %q (use \"inline\" or \"block\")", errInvalidDisplay, s)
+	return 0, fmt.Errorf("Display: %w %q (use \"inline\", \"block\" or \"none\")", errInvalidDisplay, s)
 }
 
 var cursors = map[string]C.Cursor{
@@ -902,7 +953,7 @@ func parseCursor(s string) (C.Cursor, error) {
 	if c, ok := cursors[strings.ToLower(strings.TrimSpace(s))]; ok {
 		return c, nil
 	}
-	return 0, fmt.Errorf("cursor: %w %q (use auto, default, pointer, text, move, not-allowed, wait, progress, crosshair, help, ew-resize, ns-resize, nwse-resize, nesw-resize or none)", errInvalidCursor, s)
+	return 0, fmt.Errorf("Cursor: %w %q (use auto, default, pointer, text, move, not-allowed, wait, progress, crosshair, help, ew-resize, ns-resize, nwse-resize, nesw-resize or none)", errInvalidCursor, s)
 }
 
 var namedColors = map[string]uint32{

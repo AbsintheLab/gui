@@ -3,118 +3,209 @@
     <img src="./img/gopher.png" alt="gopher" width="400">
 </p>
 
-## Requisitos
+A small native GUI library for Go: one API, a C engine per platform, no browser runtime unless you ask for one. Layouts work like simple HTML/CSS (block and inline flow, padding, margins, borders, hover), and the same layout adapts to a phone-sized window with `Styles.Mobile`.
 
-- Go 1.24.4 ou superior.
-- Compilador C, porque o pacote usa cgo:
-  - Windows: MSYS2 ou MinGW-w64 com `gcc` no PATH (confira com `gcc --version`). Os headers do Vulkan já vêm no repositório. Para usar `Vulkan()`, o driver da placa de vídeo precisa ter Vulkan (`vulkan-1.dll`); sem ele, o elemento fica vazio.
-  - Linux: `gcc`, `pkg-config` e GTK 3 (Debian/Ubuntu: `sudo apt install build-essential pkg-config libgtk-3-dev`). Os headers do Vulkan já vêm no repositório. Funciona em X11 e Wayland. O driver Vulkan só é preciso em tempo de execução para usar `Vulkan()`; sem ele, o elemento fica vazio.
-- Para usar `WebView()`, o navegador do sistema precisa existir em tempo de execução (nada a instalar para compilar): no Windows, o WebView2 Runtime (já vem no Windows 11 e no Windows 10 atualizado); no Linux, o WebKitGTK (Debian/Ubuntu: `sudo apt install libwebkit2gtk-4.1-0`). Sem ele, o elemento fica vazio e o motivo aparece no stderr.
-- Para usar o pacote `audio`, só é preciso uma saída de som em tempo de execução (nada a instalar para compilar): no Windows, a do próprio sistema; no Linux, PulseAudio/PipeWire ou ALSA. `audio.Load` só valida e decodifica o arquivo (erro se for inválido ou não existir; o caminho é relativo ao diretório atual); a saída de som só é aberta no primeiro `Play`.
-- Plataforma: Windows e Linux abrem janela e mostram `Vulkan()` e `WebView()`. macOS, iOS e Android compilam, mas não exibem nada.
+## Requirements
+
+- Go 1.24.4 or newer.
+- A C compiler, because the package uses cgo:
+  - Windows: MSYS2 or MinGW-w64 with `gcc` on the PATH (check with `gcc --version`). The Vulkan headers ship with the repository. To use `Vulkan()`, the graphics driver must support Vulkan (`vulkan-1.dll`); without it the element stays empty.
+  - Linux: `gcc`, `pkg-config` and GTK 3 (Debian/Ubuntu: `sudo apt install build-essential pkg-config libgtk-3-dev`). The Vulkan headers ship with the repository. Works on X11 and Wayland. A Vulkan driver is only needed at run time to use `Vulkan()`; without it the element stays empty.
+- To use `WebView()`, the system browser engine must exist at run time (nothing to install to build): on Windows, the WebView2 Runtime (included in Windows 11 and up-to-date Windows 10); on Linux, WebKitGTK (Debian/Ubuntu: `sudo apt install libwebkit2gtk-4.1-0`). Without it the element stays empty and the reason is printed to stderr.
+- To use the `audio` package, only a sound output is needed at run time (nothing to install to build): on Windows, the system's own; on Linux, PulseAudio/PipeWire or ALSA.
+- Platforms: Windows and Linux open a window and show `Vulkan()` and `WebView()`. macOS, iOS and Android compile but do not display anything yet.
+
+The first build compiles the C engine and takes about a minute; later builds are cached and take about a second.
 
 ## Quick start
 
-### 1. Install the pkg
+### 1. Install the package
 ```bash
 go get github.com/AbsintheLab/gui
 ```
-Até o repo ser transferido para a org, o import path é `github.com/AbsintheLab/gui`.
 
-### 2. Code example
+### 2. A first window
 ```go
 package main
 
-import (
-    "github.com/AbsintheLab/gui"
-)
+import "github.com/AbsintheLab/gui"
 
 func main() {
-    app := gui.New()
-    app.Start()
+    app := gui.New().SetTitle("Hello").SetSize(800, 600)
+
+    count := 0
+    app.Text(nil).Bind(&count) // redraws by itself when count changes
+    app.Button(&gui.Styles{MarginLeft: 8}).SetText("+1").OnClick(func() { count++ })
+
+    app.Start() // blocks until the window closes
 }
 ```
 
-### 3. WebView
-`WebView()` mostra um site dentro da janela, com o navegador do próprio sistema (WebView2 no Windows, WebKitGTK no Linux). A página fica numa `webview.View`, criada à parte do elemento, como a câmera no Vulkan: ela só é criada de verdade quando aparece na tela e continua viva se a tela mudar com `Navigate`.
-```go
-view := webview.New("exemplo.com", &webview.Options{Allow: []string{"exemplo.com", "*.exemplo.com"}})
-view.OnMessage(func(msg string) { /* o JS chamou window.gui.send(msg) */ })
+## Layout and styles
 
-app.WebView(nil).Apply(view) // sem Height, ocupa o resto da janela
+Every element takes a `*gui.Styles` (or `nil`). Sizes are logical pixels; `0` means automatic.
+
+- Containers: `Div`, `Main`, `Aside`, `Nav`, `Section`, `Footer`. They are `block` by default (full width, one per line).
+- Content: `Text`, `Button`, `Input`, `Vulkan`, `WebView`. They are `inline` by default (side by side, wrapping to the next line when they do not fit).
+- `Display` is `"block"`, `"inline"` or `"none"` (takes no space and is not drawn, with everything inside it).
+- Box: `Width`, `Height`, `MinWidth`, `MinHeight`, `MaxWidth`, `MaxHeight`, `PaddingTop/Right/Down/Left`, `MarginTop/Right/Down/Left` (margins may be negative), `BorderSize`, `BorderColor`, `BorderRadiusUpLeft/UpRight/DownLeft/DownRight`.
+- Paint: `BackgroundColor`, `Color` (text, inherited by children). Colors are `#RGB`, `#RGBA`, `#RRGGBB`, `#RRGGBBAA`, `transparent` or a basic name such as `white`.
+- `ZIndex`, `Cursor` (`pointer`, `text`, `move`...), `Drag` (see the window section) and `Hover`, a style merged on top while the pointer is over the element.
+- `app.SetStyle(...)` styles the window itself: its background and padding.
+
+Invalid values (a bad color, a negative size, NaN) panic when the element is created, with the field's name in the message. A negative `Width`, `MinWidth` or `MaxWidth` is a percentage: write it with `gui.Percent`.
+
+```go
+card := &gui.Styles{
+    BackgroundColor: "#ffffff", PaddingTop: 12, PaddingDown: 12, PaddingLeft: 16, PaddingRight: 16,
+    BorderSize: 1, BorderColor: "#ddd", BorderRadiusUpLeft: 8, BorderRadiusUpRight: 8,
+    BorderRadiusDownLeft: 8, BorderRadiusDownRight: 8, MarginDown: 8,
+    Hover: &gui.Styles{BorderColor: "#4a90d9"},
+}
+box := app.Div(card)
+box.Text(&gui.Styles{Display: "block"}).SetText("Title")
+box.Text(nil).SetText("Body")
 ```
-Para site virar app, `Allow` prende a janela aos hosts do site; `view.Send(msg)` chama `window.gui.onmessage` na página, e `view.Eval(js)` roda JS. Veja `cmd/browser` para um navegador mínimo.
 
-Limites: o navegador é um widget nativo por cima do desenho da janela, então `BorderRadius` e `ZIndex` não valem para ele e nenhum elemento pode ficar em cima dele.
-### 4. Áudio
-O pacote `audio` toca arquivos `.wav`, `.mp3` e `.flac` e não depende de Vulkan nem de ter uma janela aberta, mas o engine de som fica no pacote `gui`, então o programa precisa importá-lo (`import _ "github.com/AbsintheLab/gui"` basta). `Load` lê o arquivo na memória (efeitos) e `Stream` lê enquanto toca (músicas longas). Guarde o `*Sound` e chame `Close` ao terminar. O volume é em porcentagem: 100 é o normal.
+## Responsive layouts: one app for desktop and phone
+
+Three tools turn a desktop layout into a phone layout without a second UI:
+
+- `gui.Percent(p)` gives a `Width`, `MinWidth` or `MaxWidth` that is `p` percent of the parent's content width (for top-level elements, the window minus its padding). Two inline elements of `Percent(50)` share a line.
+- `Styles.Mobile` is a style merged on top while the window is at most `gui.MobileWidth` (600) logical pixels wide. It switches live while the window is resized, without rebuilding the page, and works on the window's own style too. A `Hover` inside `Mobile` applies on top of the element's `Hover`.
+- The window scrolls vertically with the mouse wheel or touchpad when its content is taller than the window. `app.Mouse().Scroll()` still reports the wheel.
+- A `Text` wider than its line wraps at word boundaries, so paragraphs fit a narrow screen.
+- `Mobile: &gui.Styles{Display: "none"}` hides a desktop-only element (a sidebar) on a phone; `Display: "none"` with `Mobile: &gui.Styles{Display: "block"}` shows a phone-only one.
+
 ```go
-tiro, err := audio.Load("tiro.wav")
+app := gui.New().SetSize(1024, 700)
+app.SetStyle(&gui.Styles{PaddingLeft: 40, PaddingRight: 40,
+    Mobile: &gui.Styles{PaddingLeft: 8, PaddingRight: 8}})
+
+column := gui.Styles{
+    Display: "inline", Width: gui.Percent(50),         // two columns on a desktop
+    Mobile:  &gui.Styles{Width: gui.Percent(100)},     // stacked on a phone
+}
+app.Div(&column).Text(nil).SetText("Left")
+app.Div(&column).Text(nil).SetText("Right")
+app.Start()
+```
+
+Test the phone layout on a desktop with `SetSize(390, 844)` or by making the window narrow. A `Mobile` field set to `0` does not clear the desktop value (zero means "not set"); use another value, such as `Percent(100)` for a width.
+
+## Pages, components and state
+
+```go
+app.Page("/", func(c *gui.Container) {
+    c.Text(nil).SetText("Home")
+    c.Button(nil).SetText("Settings").OnClick(func() { c.Navigate("/settings") })
+})
+app.Page("/settings", func(c *gui.Container) {
+    c.Button(nil).SetText("Back").OnClick(c.Back)
+})
+```
+- The window opens on `"/"` or, without it, on the first page registered. Elements added straight to the `App` show on every page, before the page's own.
+- `Navigate(path)` rebuilds the window with that page and returns an error at once for an unknown path. State declared inside a page function starts over on every visit.
+- `c.Use(component...)` runs reusable `func(c *gui.Container)` components; each call has its own state.
+
+Callbacks (`OnClick`, `OnChange`, `OnFrame`, `Async`) all run on one goroutine, so they never race each other and must not block: a `time.Sleep` there freezes the UI. To change state from another goroutine, wrap the change in `app.Do(func() { ... })`.
+
+- `Text.Bind(&value)` shows a variable (`string`, ints, uints, floats, `bool`, `time.Duration`...) and redraws when it changes after a callback. `Text.SetText`, `Button.SetText` and `Input.SetValue` update the screen at any time.
+- `Input` has `SetPlaceholder`, `SetValue`, `Value()` and `OnChange(func(value string))`.
+
+### Async tasks
+```go
+app.Async(func() { tick++ }).Every(time.Second)      // repeat; the first run is immediate
+app.Async(load).Wait()                               // the next run waits for this one to end
+app.Async(remind).At(time.Now().Add(time.Minute))   // at given times
+```
+Declared inside a `Page`, a task runs only while that page is shown and starts over on every visit; declared on the `App`, it runs while the window is open. `Every` repeats at most every 1 ms, and ticks missed while the UI was busy are merged into one.
+
+### Frames
+`app.OnFrame(func(dt float64) { ... })` runs every frame with the seconds since the previous one (60 per second by default). `app.SetFPS(n)` changes the rate and caps continuous redraws of Vulkan views; `0` follows the display. An idle window without `OnFrame` or Vulkan views uses no CPU.
+
+## WebView
+`WebView()` shows a website inside the window with the system's own browser engine (WebView2 on Windows, WebKitGTK on Linux). The page lives in a `webview.View`, created apart from the element, like the camera of a Vulkan view: it is only created for real when it appears on screen, and stays alive if the page changes with `Navigate`.
+```go
+view := webview.New("example.com", &webview.Options{Allow: []string{"example.com", "*.example.com"}})
+view.OnMessage(func(msg string) { /* the page called window.gui.send(msg) */ })
+
+app.WebView(nil).Apply(view) // without a Height it fills the rest of the window
+```
+To turn a website into an app, `Allow` keeps the window on the site's hosts; `view.Send(msg)` calls `window.gui.onmessage` in the page, and `view.Eval(js)` runs JavaScript.
+
+Limits: the browser is a native widget above the window's drawing, so `BorderRadius` and `ZIndex` do not apply to it and no element can be drawn over it.
+
+## Audio
+The `audio` package plays `.wav`, `.mp3` and `.flac` files and needs neither Vulkan nor an open window, but the sound engine lives in the `gui` package, so the program must import it (`import _ "github.com/AbsintheLab/gui"` is enough). `Load` reads the whole file into memory (sound effects) and `Stream` reads it while it plays (long music). Keep the `*Sound` and call `Close` when done. Volume is a percentage: 100 is normal.
+```go
+shot, err := audio.Load("shot.wav") // the path is relative to the working directory
 if err != nil {
     panic(err)
 }
-defer tiro.Close()
-tiro.SetVolume(80).Play() // Play sempre recomeça do início
+defer shot.Close()
+shot.SetVolume(80).Play() // Play always restarts from the beginning
 
-musica, _ := audio.Stream("musica.mp3")
-musica.SetLoop(true).Play()
-musica.Pause() // Resume continua de onde parou; Stop volta ao início
+music, _ := audio.Stream("music.mp3")
+music.SetLoop(true).Play()
+music.Pause() // Resume continues where it stopped; Stop goes back to the start
 
-audio.SetVolume(50) // volume geral
+audio.SetVolume(50) // master volume
 ```
-Por enquanto não há som posicional (ligado à câmera ou a uma instância do Vulkan) nem vários toques ao mesmo tempo do mesmo `Sound`: um novo `Play` reinicia o anterior.
+`Load` only validates and decodes the file; the sound output opens on the first `Play`. There is no positional sound yet, and one `Sound` plays once at a time: a new `Play` restarts it.
 
-### 5. Teclado e mouse
-Teclado e mouse são consultados em qualquer callback, normalmente no `OnFrame`. O nome de uma tecla é o caractere que ela digita sem modificadores (`"w"`, `"1"`, `","`) ou `space`, `shift`, `ctrl`, `alt`, `enter`, `escape`, `tab`, `backspace`, `delete`, `insert`, `home`, `end`, `pageup`, `pagedown`, `up`, `down`, `left`, `right` e `f1` a `f12`. Os botões do mouse são teclas: `mouseleft`, `mouseright` e `mousemiddle`. Um nome que não existe dá `panic`.
+## Keyboard and mouse
+Keyboard and mouse are read from any callback, usually `OnFrame`. A key's name is the character it types without modifiers (`"w"`, `"1"`, `","`) or `space`, `shift`, `ctrl`, `alt`, `enter`, `escape`, `tab`, `backspace`, `delete`, `insert`, `home`, `end`, `pageup`, `pagedown`, `up`, `down`, `left`, `right` and `f1` to `f12`. Mouse buttons are keys: `mouseleft`, `mouseright` and `mousemiddle`. An unknown name panics.
 ```go
 mouse := app.Mouse()
 app.OnFrame(func(dt float64) {
-    if app.Key("w").Pressed() { /* segurando */ }
-    if app.Key("space").Click() { /* uma vez por aperto */ }
-    if app.Key("e").Hold(time.Second) { /* segurou por 1s */ }
+    if app.Key("w").Pressed() { /* held down */ }
+    if app.Key("space").Click() { /* once per press */ }
+    if app.Key("e").Hold(time.Second) { /* held for 1s */ }
 
-    x, y := mouse.Position() // a partir do canto superior esquerdo da janela
-    dx, dy := mouse.Move()   // movimento desde a última chamada
-    _, roda := mouse.Scroll() // positivo rola para baixo
-    _, _, _, _, _ = x, y, dx, dy, roda
+    x, y := mouse.Position()   // from the window's top-left corner
+    dx, dy := mouse.Move()     // movement since the last call
+    _, wheel := mouse.Scroll() // positive scrolls down
+    _, _, _, _, _ = x, y, dx, dy, wheel
 })
 ```
-`mouse.Lock()` esconde o cursor e o prende na janela, para câmeras; `Escape` solta. O que é digitado num `Input` focado não conta como tecla.
+`mouse.Lock()` hides the cursor and keeps it in the window, for cameras; `Escape` releases it. Typing into a focused `Input` does not count as key presses. Use `Click` for short taps: `Pressed` can miss a press shorter than a frame.
 
-### 6. Controles
-`app.Gamepad(0)` a `app.Gamepad(3)` são consultados como o teclado, e os botões têm `Pressed`, `Click` e `Hold`. Os botões são `a`, `b`, `x`, `y` (posições do Xbox), `lb`, `rb`, `lt`, `rt` (os gatilhos como botão), `back`, `start`, `ls`, `rs` (cliques dos sticks), `up`, `down`, `left` e `right` (direcional). Um nome que não existe dá `panic`.
+## Gamepads
+`app.Gamepad(0)` to `app.Gamepad(3)` are read like the keyboard, and buttons have `Pressed`, `Click` and `Hold`. Buttons are `a`, `b`, `x`, `y` (Xbox positions), `lb`, `rb`, `lt`, `rt` (triggers as buttons), `back`, `start`, `ls`, `rs` (stick clicks), `up`, `down`, `left` and `right` (d-pad). An unknown name panics.
 ```go
 pad := app.Gamepad(0)
 app.OnFrame(func(dt float64) {
-    if pad.Key("a").Click() { pular() }
-    if pad.Key("start").Hold(time.Second) { sair() }
+    if pad.Key("a").Click() { jump() }
+    if pad.Key("start").Hold(time.Second) { quit() }
 
-    x, y := pad.LeftStick()   // -1 a 1; direita e baixo são positivos
+    x, y := pad.LeftStick()   // -1 to 1; right and down are positive
     rx, ry := pad.RightStick()
-    lt, rt := pad.Triggers()  // 0 a 1
-    conectado := pad.Connected()
-    _, _, _, _, _, _, _ = x, y, rx, ry, lt, rt, conectado
+    lt, rt := pad.Triggers()  // 0 to 1
+    connected := pad.Connected()
+    _, _, _, _, _, _, _ = x, y, rx, ry, lt, rt, connected
 })
 ```
-Os sticks já vêm com zona morta. Quando a janela perde o foco, todos os botões são soltos e sticks e gatilhos zeram; um botão ainda segurado na volta só conta depois de apertado de novo. O controle pode ser ligado e desligado com a janela aberta.
+Sticks come with a dead zone. When the window loses focus, every button is released and sticks and triggers go to zero; a button still held on return only counts after it is pressed again. Pads can be plugged in and out while the window is open.
 
-- Windows: XInput, só controles compatíveis com Xbox. DualSense e outros não aparecem.
-- Linux: evdev (`/dev/input`), com o mapeamento dos controles Xbox; em outros controles `x` e `y` podem vir trocados. O usuário precisa de permissão de leitura no dispositivo, que uma sessão de desktop normalmente já dá; se não der, entre no grupo `input`.
+- Windows: XInput, Xbox-compatible pads only. DualSense and others do not show up.
+- Linux: evdev (`/dev/input`), with the Xbox pad mapping; on other pads `x` and `y` may be swapped. The user needs read permission on the device, which a normal desktop session usually grants; if not, join the `input` group.
 
-### 7. Janela: tela cheia, sem barra e transparente
+## Window: fullscreen, frameless and transparent
 ```go
 app := gui.New().SetFrameless(true).SetTransparent(true)
 
-barra := app.Nav(&gui.Styles{Height: 40, BackgroundColor: "#202124ee", Color: "#fff", Drag: true})
-barra.Button(nil).SetText("—").OnClick(app.Minimize)
-barra.Button(nil).SetText("▢").OnClick(app.Maximize)
-barra.Button(nil).SetText("✕").OnClick(app.Close)
+bar := app.Nav(&gui.Styles{Height: 40, BackgroundColor: "#202124ee", Color: "#fff", Drag: true})
+bar.Button(nil).SetText("—").OnClick(app.Minimize)
+bar.Button(nil).SetText("▢").OnClick(app.Maximize)
+bar.Button(nil).SetText("✕").OnClick(app.Close)
 
-app.Button(nil).SetText("tela cheia").OnClick(func() { app.SetFullscreen(!app.Fullscreen()) })
+app.Button(nil).SetText("fullscreen").OnClick(func() { app.SetFullscreen(!app.Fullscreen()) })
 app.Start()
 ```
-- `SetFullscreen(true)` cobre o monitor inteiro, inclusive a barra de tarefas, e pode ser chamado antes do `Start` ou com a janela aberta. Nenhuma tecla sai sozinha: se quiser `Escape` ou `F11`, trate no `OnFrame`.
-- `SetFrameless(true)` tira a barra de título e as bordas que o sistema coloca. A janela continua redimensionando pelas bordas. `Styles{Drag: true}` faz o elemento (e o que está dentro dele, menos botões e inputs) mover a janela; duplo clique nele maximiza. No estilo do `App`, o fundo todo arrasta.
-- `SetTransparent(true)` deixa o desktop aparecer conforme o alfa das cores: sem `BackgroundColor` o fundo fica invisível, com `#00000080` fica escurecido. As áreas invisíveis continuam recebendo os cliques. No Linux precisa de um desktop com composição; sem ela a janela fica opaca.
-- `SetFrameless` e `SetTransparent` valem a partir do `Start`.
-- Um `WebView` é sempre opaco, e nas bordas cobertas por ele a janela sem barra não redimensiona.
+- `SetFullscreen(true)` covers the whole monitor, taskbar included, and can be called before `Start` or while the window is open. No key leaves it by itself: handle `Escape` or `F11` in `OnFrame` if you want that.
+- `SetFrameless(true)` removes the title bar and borders the system adds. The window still resizes from its edges. `Styles{Drag: true}` makes the element (and what is inside it, except buttons and inputs) move the window; double-clicking it maximizes. On the `App`'s style, the whole background drags.
+- `SetTransparent(true)` lets the desktop show through according to the alpha of the colors: without `BackgroundColor` the background is invisible, with `#00000080` it is darkened. Invisible areas still receive clicks. On Linux it needs a compositing desktop; without one the window stays opaque.
+- `SetFrameless` and `SetTransparent` take effect at `Start`.
+- A `WebView` is always opaque, and a frameless window does not resize from the edges it covers.
+- `SetMinWidth`, `SetMinHeight`, `SetMaxWidth` and `SetMaxHeight` limit how far the user can resize the window.

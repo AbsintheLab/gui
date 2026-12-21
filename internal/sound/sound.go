@@ -52,7 +52,7 @@ func SetVolume(percent float32) error {
 
 func checkVolume(percent float32) error {
 	if !(percent >= 0 && percent <= math.MaxFloat32) {
-		return fmt.Errorf("audio: SetVolume(%v): use um número finito >= 0", percent)
+		return fmt.Errorf("audio: SetVolume(%v): use a finite number >= 0", percent)
 	}
 	return nil
 }

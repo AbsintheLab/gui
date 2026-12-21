@@ -166,7 +166,7 @@ static bool wk_load(void) {
         missing = "webkit_web_view_evaluate_javascript";
     }
     if (missing) {
-        fprintf(stderr, "gui: WebView: o WebKitGTK instalado não tem %s\n", missing);
+        fprintf(stderr, "gui: WebView: the installed WebKitGTK has no %s\n", missing);
         return false;
     }
     wk_state = 1;

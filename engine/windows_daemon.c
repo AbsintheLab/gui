@@ -599,6 +599,9 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         double notches = (double)(short)HIWORD(wp) / WHEEL_DELTA;
         // A positive vertical delta is the wheel rolling away, which scrolls up.
         engine_mouse(GUI_MOUSE_SCROLL, msg == WM_MOUSEHWHEEL ? notches : 0, msg == WM_MOUSEWHEEL ? -notches : 0);
+        if (msg == WM_MOUSEWHEEL) {
+            ui_scroll(w->ui, -notches);
+        }
         return 0;
     }
 
@@ -777,7 +780,7 @@ void engine_start(App *app) {
 
     win.ui = ui_create(hwnd, app, engine_async_handler(), engine_change_handler(), window_dpi(hwnd));
     if (!win.ui) {
-        fprintf(stderr, "gui: Direct2D indisponível, componentes não serão desenhados\n");
+        fprintf(stderr, "gui: Direct2D is unavailable, elements will not be drawn\n");
     }
 
     InterlockedExchangePointer((void *volatile *)&engine_window, hwnd);

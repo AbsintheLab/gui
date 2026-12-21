@@ -20,6 +20,8 @@ typedef struct {
 typedef struct {
     const char *title;
     Style       style;
+    Style       mobile;      // style while the window is narrow, if has_mobile
+    bool        has_mobile;
     Element    *children;
     size_t      children_len;
     AsyncFunc  *async_tasks;      // run while the window is open

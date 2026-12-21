@@ -389,16 +389,16 @@ static gboolean on_motion(GtkWidget *w, GdkEventMotion *e, gpointer data) {
 
 static gboolean on_scroll(GtkWidget *w, GdkEventScroll *e, gpointer data) {
     (void)w;
-    (void)data;
     switch (e->direction) {
-    case GDK_SCROLL_UP:    engine_mouse(GUI_MOUSE_SCROLL, 0, -1); break;
-    case GDK_SCROLL_DOWN:  engine_mouse(GUI_MOUSE_SCROLL, 0, 1); break;
+    case GDK_SCROLL_UP:    engine_mouse(GUI_MOUSE_SCROLL, 0, -1); ui_scroll(data, -1); break;
+    case GDK_SCROLL_DOWN:  engine_mouse(GUI_MOUSE_SCROLL, 0, 1); ui_scroll(data, 1); break;
     case GDK_SCROLL_LEFT:  engine_mouse(GUI_MOUSE_SCROLL, -1, 0); break;
     case GDK_SCROLL_RIGHT: engine_mouse(GUI_MOUSE_SCROLL, 1, 0); break;
     case GDK_SCROLL_SMOOTH: {
         double dx = 0, dy = 0;
         if (gdk_event_get_scroll_deltas((GdkEvent *)e, &dx, &dy) && (dx != 0 || dy != 0)) {
             engine_mouse(GUI_MOUSE_SCROLL, dx, dy);
+            ui_scroll(data, dy);
         }
         break;
     }
@@ -563,7 +563,7 @@ void engine_start(App *app) {
     mouse_wanted = app->pointer_lock;
     mouse_have_last = false;
     if (!gtk_init_check(NULL, NULL)) {
-        fprintf(stderr, "gui: gtk_init falhou (sem display? confira DISPLAY ou WAYLAND_DISPLAY)\n");
+        fprintf(stderr, "gui: gtk_init failed (no display? check DISPLAY or WAYLAND_DISPLAY)\n");
         return;
     }
 
@@ -598,7 +598,7 @@ void engine_start(App *app) {
             gtk_widget_set_visual(window, visual);
             gtk_widget_set_app_paintable(window, TRUE);
         } else {
-            fprintf(stderr, "gui: este desktop não tem composição, a janela fica opaca\n");
+            fprintf(stderr, "gui: this desktop has no compositing, so the window stays opaque\n");
         }
     }
 
@@ -629,7 +629,7 @@ void engine_start(App *app) {
         g_signal_connect(area, "focus-in-event", G_CALLBACK(on_focus_in), ui);
         g_signal_connect(area, "focus-out-event", G_CALLBACK(on_focus_out), ui);
     } else {
-        fprintf(stderr, "gui: sem memória para a UI, componentes não serão desenhados\n");
+        fprintf(stderr, "gui: out of memory for the UI, elements will not be drawn\n");
     }
 
     engine_ui = ui;
