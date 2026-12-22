@@ -54,6 +54,8 @@ const bridgeScript = `(function () {
 		post = function (m) { window.chrome.webview.postMessage(m); };
 	} else if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.gui) {
 		post = function (m) { window.webkit.messageHandlers.gui.postMessage(m); };
+	} else if (window.guiAndroid) {
+		post = function (m) { window.guiAndroid.postMessage(m); };
 	}
 	window.gui = {
 		send: function (m) { post(typeof m === "string" ? m : JSON.stringify(m)); },

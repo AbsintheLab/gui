@@ -27,4 +27,8 @@ void engine_gamepad_focus(bool focused);
 // Reports a browser event to Go, if a web handler is set. kind is a WEB_EVENT_*.
 void engine_web_event(uint64_t view_id, int32_t kind, const char *data);
 
+// Whether the app has a page to go back to, and going there, for a phone's back button or gesture.
+bool engine_can_back(void);
+void engine_back(void);
+
 #endif

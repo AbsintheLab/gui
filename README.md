@@ -13,7 +13,7 @@ A small native GUI library for Go: one API, a C engine per platform, no browser 
   - Linux: `gcc`, `pkg-config` and GTK 3 (Debian/Ubuntu: `sudo apt install build-essential pkg-config libgtk-3-dev`). The Vulkan headers ship with the repository. Works on X11 and Wayland. A Vulkan driver is only needed at run time to use `Vulkan()`; without it the element stays empty.
 - To use `WebView()`, the system browser engine must exist at run time (nothing to install to build): on Windows, the WebView2 Runtime (included in Windows 11 and up-to-date Windows 10); on Linux, WebKitGTK (Debian/Ubuntu: `sudo apt install libwebkit2gtk-4.1-0`). Without it the element stays empty and the reason is printed to stderr.
 - To use the `audio` package, only a sound output is needed at run time (nothing to install to build): on Windows, the system's own; on Linux, PulseAudio/PipeWire or ALSA.
-- Platforms: Windows and Linux open a window and show `Vulkan()` and `WebView()`. macOS, iOS and Android compile but do not display anything yet. See [docs/platforms.md](docs/platforms.md) for the plan for phones, watches and TVs, biometrics, permissions and ads.
+- Platforms: Windows, Linux and Android open a window and show `Vulkan()` and `WebView()`. The iOS engine builds but was not tested on a device yet, and macOS compiles but does not display anything. See [Phones](#phones), and [docs/platforms.md](docs/platforms.md) for the plan for watches and TVs, biometrics, permissions and ads.
 
 The first build compiles the C engine and takes about a minute; later builds are cached and take about a second.
 
@@ -93,6 +93,16 @@ app.Start()
 
 Test the phone layout on a desktop with `SetSize(390, 844)` or by making the window narrow. A `Mobile` field set to `0` does not clear the desktop value (zero means "not set"); use another value, such as `Percent(100)` for a width.
 
+## Phones
+
+The same program becomes an Android or iOS app with the `gui` tool, run in the folder of its main package:
+```bash
+go run github.com/AbsintheLab/gui/cmd/gui run -target android    # installs it on the connected phone or emulator and opens it
+go run github.com/AbsintheLab/gui/cmd/gui build -target android  # writes the APK
+go run github.com/AbsintheLab/gui/cmd/gui build -target ios      # writes the .app, on a Mac, Linux or WSL
+```
+An optional `gui.json` next to `main.go` gives the app its name, icon, id and the files it opens. What each system needs to build, and how apps behave on it, is in [docs/android.md](docs/android.md) and [docs/ios.md](docs/ios.md).
+
 ## Pages, components and state
 
 ```go
@@ -128,7 +138,7 @@ Declared inside a `Page`, a task runs only while that page is shown and starts o
 `app.OnFrame(func(dt float64) { ... })` runs every frame with the seconds since the previous one (60 per second by default). `app.SetFPS(n)` changes the rate and caps continuous redraws of Vulkan views; `0` follows the display. An idle window without `OnFrame` or Vulkan views uses no CPU.
 
 ## WebView
-`WebView()` shows a website inside the window with the system's own browser engine (WebView2 on Windows, WebKitGTK on Linux). The page lives in a `webview.View`, created apart from the element, like the camera of a Vulkan view: it is only created for real when it appears on screen, and stays alive if the page changes with `Navigate`.
+`WebView()` shows a website inside the window with the system's own browser engine (WebView2 on Windows, WebKitGTK on Linux, the system's WebView on Android, WKWebView on iOS). The page lives in a `webview.View`, created apart from the element, like the camera of a Vulkan view: it is only created for real when it appears on screen, and stays alive if the page changes with `Navigate`.
 ```go
 view := webview.New("example.com", &webview.Options{Allow: []string{"example.com", "*.example.com"}})
 view.OnMessage(func(msg string) { /* the page called window.gui.send(msg) */ })
@@ -195,6 +205,7 @@ app.OnFrame(func(dt float64) {
 Sticks come with a dead zone. When the window loses focus, every button is released and sticks and triggers go to zero; a button still held on return only counts after it is pressed again. Pads can be plugged in and out while the window is open.
 
 - Windows: XInput, Xbox-compatible pads only. DualSense and others do not show up.
+- Android and iOS: the pads the system supports (Xbox, PlayStation and others), over Bluetooth or USB.
 - Linux: evdev (`/dev/input`), with the Xbox pad mapping; on other pads `x` and `y` may be swapped. The user needs read permission on the device, which a normal desktop session usually grants; if not, join the `input` group.
 
 ## Window: fullscreen, frameless and transparent

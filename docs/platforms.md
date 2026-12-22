@@ -1,43 +1,75 @@
 # Platforms: write once, run natively everywhere
 
-The goal: one Go program, built per target, running as a native app on desktops, phones, tablets, watches and TVs. The Go API (elements, `Styles`, `Mobile`, pages, input, audio, WebView, Vulkan) is shared; each target gets its own C engine under `engine/`, like `linux_daemon.c` and `windows_daemon.c` today.
+The goal: one Go program, built per target, running as a native app on desktops, phones, tablets, watches and TVs. The Go API (elements, `Styles`, `Mobile`, pages, input, audio, WebView, Vulkan) is shared; each target gets its own C engine under `engine/`, like `linux_daemon.c` and `windows_daemon.c`. The phone engines share their core, `engine/shared/ui/`: layout, painting order, focus and inputs. Each of them adds the system's window, text and drawing.
 
 ## Status and plan per target
 
-"Works" means the target opens a window and runs apps today. "Stub" means the package compiles for that target but shows nothing yet. Every API below marked *planned* does not exist yet.
+"Works" means the target opens a window and runs apps today. "Builds" means the engine is written and compiles, but was not run on a device yet. "Stub" means the package compiles for that target but shows nothing yet. Every API below marked *planned* does not exist yet.
 
 | Target | Engine plan | Status |
 |---|---|---|
 | Windows | Win32, Direct2D, DirectWrite, WebView2, XInput | works |
 | Linux | GTK 3, Cairo, Pango, WebKitGTK, evdev | works |
 | macOS | Cocoa (NSView), CoreGraphics/CoreText, WKWebView, MoltenVK for Vulkan | stub |
-| Android phone/tablet | NativeActivity, ANativeWindow, Vulkan (or a CPU rasterizer onto `ANativeWindow_lock` first), Android WebView over JNI | stub |
-| Wear OS (watches) | the Android engine; rotary input as scroll | stub |
-| Android TV / Google TV | the Android engine; remote D-pad as focus navigation (already in the engine) | stub |
-| iOS/iPadOS | UIKit, CAMetalLayer, CoreText, WKWebView; Go linked with `-buildmode=c-archive` | stub |
+| [Android](android.md) phone/tablet | an activity with a `Canvas` and Android's text, over JNI; its WebView; Vulkan | works (tested on emulators) |
+| Wear OS (watches) | the Android engine; rotary input as scroll | not tested |
+| Android TV / Google TV | the Android engine; remote D-pad as focus navigation (already in the engine) | not tested on a TV |
+| [iOS/iPadOS](ios.md) | UIKit, CoreGraphics, CoreText, WKWebView; MoltenVK for Vulkan | builds |
 | tvOS (Apple TV) | the iOS engine; Siri Remote as focus navigation; no WebView (tvOS has no WebKit) | not started |
 | watchOS (Apple Watch) | no UIKit or Metal for apps: frames drawn by a CPU rasterizer into a SwiftUI `Image`; a subset (no WebView, no Vulkan) | not started |
 | Samsung (Tizen) and LG (webOS) TVs, browsers | these TVs run web apps only: a WebAssembly build (`GOOS=js GOARCH=wasm`) with a canvas engine | not started |
 
-One Android engine covers phones, tablets, watches and TVs, so it gives the most reach per line of C and comes first.
+One Android engine covers phones, tablets, watches and TVs.
 
 ## What already serves small and big screens
 
 - `Styles.Mobile`, `gui.Percent`, text wrapping, `Display: "none"` and window scrolling adapt one layout to a phone screen.
+- Phones scroll with the finger, keep the content out of notches and system bars (safe areas), and use the text size people chose.
 - Keyboard focus navigation: Tab/Shift+Tab, arrows, Enter/Space and Escape, with a focus ring. TV remotes (D-pad + OK) and watch buttons arrive as these keys, so TV and watch apps work without a mouse.
 
 To preview a layout today, size the desktop window like the device: `SetSize(390, 844)` for a phone, `SetSize(1280, 720)` for a TV (drive it with the arrow keys and Enter only), `SetSize(200, 200)` for a watch (it uses the Mobile styles).
 
-Still needed for small and big screens: a watch breakpoint (round screens under ~250 px), a TV-distance text scale, rotary-crown scrolling, touch drag scrolling and safe-area insets (notches, round edges).
+Still needed for small and big screens: a watch breakpoint (round screens under ~250 px), a TV-distance text scale and rotary-crown scrolling.
 
 ## Build tool
 
-Phones and TVs need packaging that `go build` cannot do. *Planned* (not available yet): `go run github.com/AbsintheLab/gui/cmd/gui build -target android|ios|tvos|wasm`, which
-- cross-compiles with the platform toolchain (Android NDK clang; Xcode on a Mac for Apple targets),
-- writes the manifest or Info.plist (permissions, TV/watch features, icons) from a small `gui.json` next to `main.go`,
-- signs and packages the APK/AAB or the Xcode project.
+Phones and TVs need packaging that `go build` cannot do. In the folder of the program's main package:
+```sh
+go run github.com/AbsintheLab/gui/cmd/gui build -target android   # a signed <name>.apk
+go run github.com/AbsintheLab/gui/cmd/gui run -target android     # installs it, opens it, shows what it prints
+go run github.com/AbsintheLab/gui/cmd/gui build -target ios       # <name>.app, for xtool or Xcode to sign
+```
+It needs the Android NDK for Android (see [android.md](android.md)), and Xcode's SDK, on a Mac or through xtool on Linux and WSL, for iOS (see [ios.md](ios.md)). It writes the manifest or the Info.plist, the icons and the app's files from an optional `gui.json` next to `main.go`. Every field of it is optional:
+```json
+{
+    "id": "com.example.game",
+    "name": "My Game",
+    "version": "1.2",
+    "build": 7,
+    "icon": "icon.png",
+    "background": "#0f172a",
+    "orientation": "landscape",
+    "files": ["sounds", "models/ship.glb"],
+    "http": false,
+    "permissions": ["VIBRATE"],
+    "ios": { "NSCameraUsageDescription": "To scan codes" }
+}
+```
+| Field | What it is | Without it |
+|---|---|---|
+| `id` | what the system and the stores know the app by; never change it once published | made from the module's path |
+| `name` | under the icon | the folder's name |
+| `version` | what people see | `1.0` |
+| `build` | a number that grows with every release | `1` |
+| `icon` | a square PNG, 512 pixels or more | a default icon |
+| `background` | the color behind the icon while the app opens (Android) | white |
+| `orientation` | `portrait` or `landscape` | as the device is held |
+| `files` | files and folders the program opens, relative to `gui.json`; the program finds them by the same paths | none |
+| `http` | allow `http://` addresses of other computers in a `WebView` | only `https://` and the device itself |
+| `permissions` | Android permissions besides the internet's, as `CAMERA` or in full | none |
+| `ios` | more keys for iOS's Info.plist; `null` takes one out | none |
 
-Apple targets can only be built and signed on macOS with Xcode.
+*Planned* (not available yet): `-target tvos|wasm`, and AAB packages for the Play Store.
 
 ## Security: Face ID, fingerprint, Windows Hello
 
@@ -74,9 +106,10 @@ Ad networks ship native SDKs, so ads are a native view drawn over the window, th
 
 ## Order of work
 
-1. Android engine (phones, tablets, Wear OS, Android TV) and `gui build -target android`.
-2. `gui.Authenticate` and `gui.Request` on Android and Windows Hello.
-3. Watch and TV polish: watch breakpoint, rotary scroll, TV text scale, safe areas.
-4. iOS/iPadOS and tvOS engine (needs a Mac to build).
-5. WebAssembly engine (browsers, Tizen and webOS TVs).
-6. Ads on Android and iOS; the watchOS subset.
+1. The phone engines on real devices, and AAB packages.
+2. macOS engine.
+3. `gui.Authenticate` and `gui.Request` on Android, iOS and Windows Hello.
+4. TalkBack and VoiceOver.
+5. Watch and TV polish: watch breakpoint, rotary scroll, TV text scale; tvOS.
+6. WebAssembly engine (browsers, Tizen and webOS TVs).
+7. Ads on Android and iOS; the watchOS subset.

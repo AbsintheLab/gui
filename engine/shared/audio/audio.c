@@ -14,14 +14,56 @@ static size_t      audio_sounds_len;
 static ma_spinlock audio_start_lock;
 static const char *audio_start_err;
 static float audio_master = 1.0f;
-static bool  audio_running;
+static bool  audio_running; // something was played, so the device is needed
+static bool  audio_held;
+static bool  audio_on;
+static ma_spinlock audio_device_lock;
+
+static void audio_device(void);
+
+#ifdef MA_APPLE_MOBILE
+static ma_context audio_context;
+
+// An interruption leaves the session inactive. One still active when iOS suspends the app would be
+// interrupted as the app comes back, with nothing to say that the interruption ended.
+static void audio_session(bool on) {
+    @autoreleasepool {
+        [[AVAudioSession sharedInstance] setActive:on error:nil];
+    }
+}
+
+// A call, an alarm or Siri stops the device; it starts again when they end or the app comes back.
+static void audio_notified(const ma_device_notification *n) {
+    if (n->type == ma_device_notification_type_interruption_began) {
+        ma_spinlock_lock(&audio_device_lock);
+        audio_on = false;
+        ma_spinlock_unlock(&audio_device_lock);
+    } else if (n->type == ma_device_notification_type_interruption_ended) {
+        audio_device();
+    }
+}
+#else
+#define audio_session(on)
+#endif
 
 static const char *audio_start(void) {
     ma_spinlock_lock(&audio_start_lock);
     if (!audio_started && !audio_start_err) {
         ma_engine_config cfg = ma_engine_config_init();
         cfg.noAutoStart = MA_TRUE;
-        ma_result r = ma_engine_init(&cfg, &audio_engine);
+        ma_result r = MA_SUCCESS;
+#ifdef MA_APPLE_MOBILE
+        // Plays along with other apps and obeys the silent switch, as games do. The default asks for
+        // the microphone too, which keeps the sound out of Bluetooth headphones.
+        ma_context_config session = ma_context_config_init();
+        session.coreaudio.sessionCategory = ma_ios_session_category_ambient;
+        r = ma_context_init(NULL, 0, &session, &audio_context);
+        cfg.pContext = &audio_context;
+        cfg.notificationCallback = audio_notified;
+#endif
+        if (r == MA_SUCCESS) {
+            r = ma_engine_init(&cfg, &audio_engine);
+        }
         if (r == MA_SUCCESS) {
             audio_started = true;
             ma_engine_set_volume(&audio_engine, audio_master);
@@ -32,6 +74,32 @@ static const char *audio_start(void) {
     const char *err = audio_start_err;
     ma_spinlock_unlock(&audio_start_lock);
     return err;
+}
+
+// Starts or stops the device to match what is wanted.
+static void audio_device(void) {
+    ma_spinlock_lock(&audio_device_lock);
+    ma_spinlock_lock(&audio_lock);
+    bool want = audio_running && !audio_held;
+    ma_spinlock_unlock(&audio_lock);
+    if (want != audio_on) {
+        audio_on = want;
+        if (want) {
+            audio_session(true);
+            ma_engine_start(&audio_engine);
+        } else {
+            ma_engine_stop(&audio_engine);
+            audio_session(false);
+        }
+    }
+    ma_spinlock_unlock(&audio_device_lock);
+}
+
+void audio_suspend(bool on) {
+    ma_spinlock_lock(&audio_lock);
+    audio_held = on;
+    ma_spinlock_unlock(&audio_lock);
+    audio_device();
 }
 
 static bool audio_store(uint64_t id, ma_sound *s) {
@@ -186,7 +254,7 @@ void audio_command(uint64_t id, int32_t op, float value) {
     }
     ma_spinlock_unlock(&audio_lock);
     if (start) {
-        ma_engine_start(&audio_engine);
+        audio_device();
     }
     if (closed) {
         ma_sound_uninit(closed);

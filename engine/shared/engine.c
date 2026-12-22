@@ -6,6 +6,7 @@ static KeyHandler    key_handler;
 static MouseHandler  mouse_handler;
 static MotionHandler motion_handler;
 static WebHandler    web_handler;
+static _Atomic(BackHandler) back_handler;
 
 static GamepadHandler      gamepad_handler;
 static GamepadFocusHandler gamepad_focus_handler;
@@ -90,5 +91,20 @@ void engine_set_web_handler(WebHandler handler) {
 void engine_web_event(uint64_t view_id, int32_t kind, const char *data) {
     if (web_handler) {
         web_handler(view_id, kind, data ? data : "");
+    }
+}
+
+void engine_set_back_handler(BackHandler handler) {
+    back_handler = handler;
+}
+
+bool engine_can_back(void) {
+    return back_handler != NULL;
+}
+
+void engine_back(void) {
+    BackHandler handler = back_handler;
+    if (handler) {
+        handler();
     }
 }

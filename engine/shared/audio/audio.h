@@ -13,5 +13,7 @@
 bool audio_load(uint64_t id, const char *path, size_t path_len, bool stream, const char **error);
 void audio_command(uint64_t id, int32_t op, float value);
 bool audio_is_playing(uint64_t id);
+// Holds every sound where it is while the app is in the background.
+void audio_suspend(bool on);
 
 #endif

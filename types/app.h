@@ -46,6 +46,7 @@ typedef void (*MouseHandler)(int32_t kind, double x, double y);
 typedef void (*MotionHandler)(double dx, double dy, double x, double y);
 // An event of the browser with this id: kind is a WEB_EVENT_* and data its text.
 typedef void (*WebHandler)(uint64_t view_id, int32_t kind, const char *data);
+typedef void (*BackHandler)(void);
 
 #define GUI_GAMEPADS 4
 // Bits of GamepadState.buttons.
@@ -73,6 +74,9 @@ void engine_set_mouse_handler(MouseHandler handler);
 void engine_set_motion_handler(MotionHandler handler);
 void engine_set_web_handler(WebHandler handler);
 void engine_set_gamepad_handlers(GamepadHandler changed, GamepadFocusHandler focus);
+// Called by the phone's back button or gesture; NULL, while there is no page to go back to, leaves
+// it to the system. Set it before engine_set_root, which applies it.
+void engine_set_back_handler(BackHandler handler);
 
 enum { GUI_WINDOW_CLOSE, GUI_WINDOW_MINIMIZE, GUI_WINDOW_MAXIMIZE, GUI_WINDOW_FULLSCREEN, GUI_WINDOW_RESTORE };
 // Queues a GUI_WINDOW_* for the open window; GUI_WINDOW_MAXIMIZE toggles.

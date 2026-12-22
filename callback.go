@@ -98,6 +98,7 @@ type loop struct {
 	batch   []byte
 	dirty   atomic.Bool
 	rebuild func() // sends elements added after the mount to the window
+	back    func() // App.Back, for the phone's back button
 }
 
 var running atomic.Pointer[loop]
@@ -252,6 +253,13 @@ func guiInvoke(id C.uintptr_t) {
 		case <-done:
 		case <-l.stop:
 		}
+	}
+}
+
+//export guiBack
+func guiBack() {
+	if l := running.Load(); l != nil {
+		l.back()
 	}
 }
 

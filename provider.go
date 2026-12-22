@@ -12,6 +12,7 @@ extern void guiMotion(double dx, double dy, double x, double y);
 extern void guiWebEvent(uint64_t view_id, int32_t kind, char *data);
 extern void guiGamepad(int32_t index, GamepadState *state);
 extern void guiGamepadFocus(bool focused);
+extern void guiBack(void);
 */
 import "C"
 import (
@@ -80,7 +81,7 @@ func (a *App) Start() {
 		a.loop = newLoop()
 	}
 	a.loop.texts, a.loop.buttons, a.loop.inputs = page.texts, page.buttons, page.inputs
-	a.loop.rebuild = a.rebuild
+	a.loop.rebuild, a.loop.back = a.rebuild, a.Back
 	a.loop.stop, a.loop.done = make(chan struct{}), make(chan struct{}) // closed by an earlier Start
 	running.Store(a.loop)
 	go a.loop.run()
@@ -111,7 +112,17 @@ func (a *App) Start() {
 	C.engine_set_web_handler(C.WebHandler(C.guiWebEvent))
 	resetGamepads()
 	C.engine_set_gamepad_handlers(C.GamepadHandler(C.guiGamepad), C.GamepadFocusHandler(C.guiGamepadFocus))
+	setBackable(len(a.history) > 0)
 	C.engine_start(&a.c)
+}
+
+// setBackable tells the engine whether the phone's back button has a page to return to.
+func setBackable(on bool) {
+	if on {
+		C.engine_set_back_handler(C.BackHandler(C.guiBack))
+	} else {
+		C.engine_set_back_handler(nil)
+	}
 }
 
 func init() {
@@ -251,6 +262,7 @@ func (a *App) show(path string, push bool) {
 		fmt.Fprintf(os.Stderr, "gui: Navigate %q: %v\n", path, err)
 		return
 	}
+	setBackable(len(a.history) > 0 || push && prev != path)
 	if !C.engine_set_root(m.root, m.rootLen, m.tasks, m.tasksLen) {
 		a.page = prev
 		m.closeUnused(a.mounted)

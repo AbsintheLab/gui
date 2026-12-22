@@ -13,15 +13,32 @@
 #define lib_open(name) ((void *)LoadLibraryA(name))
 #define lib_sym(lib, name) ((void *)GetProcAddress((HMODULE)(lib), name))
 #define lib_close(lib) FreeLibrary((HMODULE)(lib))
+#elif defined(__APPLE__)
+#include <dlfcn.h>
+// Apple has no Vulkan of its own: MoltenVK runs it on Metal, from the app's bundle on iOS or
+// from the Vulkan SDK's loader on macOS.
+#define VK_LIBRARY "@executable_path/Frameworks/MoltenVK.framework/MoltenVK"
+#define VK_LIBRARY_FALLBACKS "@executable_path/Frameworks/libMoltenVK.dylib", "libvulkan.1.dylib", "libMoltenVK.dylib"
+#define lib_open(name) dlopen(name, RTLD_NOW | RTLD_LOCAL)
+#define lib_sym(lib, name) dlsym(lib, name)
+#define lib_close(lib) dlclose(lib)
 #else
 #include <dlfcn.h>
+#ifdef __ANDROID__
+#define VK_LIBRARY "libvulkan.so"
+#else
 #define VK_LIBRARY "libvulkan.so.1"
+#endif
 #define lib_open(name) dlopen(name, RTLD_NOW | RTLD_LOCAL)
 #define lib_sym(lib, name) dlsym(lib, name)
 #define lib_close(lib) dlclose(lib)
 #endif
 
+#ifdef __ANDROID__
+#define VK_COLOR_FORMAT   VK_FORMAT_R8G8B8A8_UNORM // what a Bitmap holds
+#else
 #define VK_COLOR_FORMAT   VK_FORMAT_B8G8R8A8_UNORM
+#endif
 #define VK_TEXTURE_FORMAT VK_FORMAT_R8G8B8A8_SRGB
 #define VK_MAX_LIGHTS     4
 #define VK_DEFAULT_FOV    45.0f
@@ -36,6 +53,7 @@
     X(vkGetPhysicalDeviceMemoryProperties)       \
     X(vkGetPhysicalDeviceFormatProperties)       \
     X(vkCreateDevice)                            \
+    X(vkEnumerateDeviceExtensionProperties)      \
     X(vkGetDeviceProcAddr)
 
 #define VK_DEVICE_FUNCS(X)              \
@@ -612,8 +630,63 @@ static bool create_pipeline(void) {
     return ok;
 }
 
+#ifdef __APPLE__
+static bool has_extension(const VkExtensionProperties *list, uint32_t len, const char *name) {
+    for (uint32_t i = 0; i < len; i++) {
+        if (strcmp(list[i].extensionName, name) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Through the loader MoltenVK is a portability driver, listed only when asked for.
+static uint32_t portability_instance(const char **names) {
+    PFN_vkEnumerateInstanceExtensionProperties list_ext =
+        (PFN_vkEnumerateInstanceExtensionProperties)vkGetInstanceProcAddr(NULL, "vkEnumerateInstanceExtensionProperties");
+    uint32_t len = 0;
+    if (!list_ext || list_ext(NULL, &len, NULL) != VK_SUCCESS || len == 0) {
+        return 0;
+    }
+    VkExtensionProperties *ext = calloc(len, sizeof(*ext));
+    uint32_t n = 0;
+    if (ext && list_ext(NULL, &len, ext) == VK_SUCCESS) {
+        if (has_extension(ext, len, "VK_KHR_portability_enumeration")) {
+            names[n++] = "VK_KHR_portability_enumeration";
+        }
+        if (has_extension(ext, len, "VK_KHR_get_physical_device_properties2")) {
+            names[n++] = "VK_KHR_get_physical_device_properties2";
+        }
+    }
+    free(ext);
+    return n;
+}
+
+// A driver that offers VK_KHR_portability_subset must have it enabled.
+static uint32_t portability_device(const char **names) {
+    uint32_t len = 0;
+    if (vkEnumerateDeviceExtensionProperties(vk.gpu, NULL, &len, NULL) != VK_SUCCESS || len == 0) {
+        return 0;
+    }
+    VkExtensionProperties *ext = calloc(len, sizeof(*ext));
+    uint32_t n = 0;
+    if (ext && vkEnumerateDeviceExtensionProperties(vk.gpu, NULL, &len, ext) == VK_SUCCESS &&
+        has_extension(ext, len, "VK_KHR_portability_subset")) {
+        names[n++] = "VK_KHR_portability_subset";
+    }
+    free(ext);
+    return n;
+}
+#endif
+
 static bool context_init(void) {
     vk.lib = lib_open(VK_LIBRARY);
+#ifdef VK_LIBRARY_FALLBACKS
+    static const char *const fallbacks[] = { VK_LIBRARY_FALLBACKS };
+    for (size_t i = 0; !vk.lib && i < sizeof(fallbacks) / sizeof(*fallbacks); i++) {
+        vk.lib = lib_open(fallbacks[i]);
+    }
+#endif
     if (!vk.lib) {
         return false;
     }
@@ -635,6 +708,14 @@ static bool context_init(void) {
         .sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
         .pApplicationInfo = &app,
     };
+#ifdef __APPLE__
+    const char *instance_ext[2];
+    instance_info.enabledExtensionCount = portability_instance(instance_ext);
+    instance_info.ppEnabledExtensionNames = instance_ext;
+    if (instance_info.enabledExtensionCount > 0 && strcmp(instance_ext[0], "VK_KHR_portability_enumeration") == 0) {
+        instance_info.flags = VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
+    }
+#endif
     if (vkCreateInstance(&instance_info, NULL, &vk.instance) != VK_SUCCESS || !load_instance_funcs()) {
         return false;
     }
@@ -658,6 +739,11 @@ static bool context_init(void) {
         .queueCreateInfoCount = 1,
         .pQueueCreateInfos = &queue_info,
     };
+#ifdef __APPLE__
+    const char *device_ext[1];
+    device_info.enabledExtensionCount = portability_device(device_ext);
+    device_info.ppEnabledExtensionNames = device_ext;
+#endif
     if (vkCreateDevice(vk.gpu, &device_info, NULL, &vk.device) != VK_SUCCESS || !load_device_funcs()) {
         return false;
     }

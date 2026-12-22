@@ -6,6 +6,9 @@ package gui
 #cgo windows LDFLAGS: -lgdi32
 #cgo linux,!android pkg-config: gtk+-3.0
 #cgo linux,!android LDFLAGS: -lm -ldl
+#cgo android LDFLAGS: -landroid -llog -ljnigraphics -lm -ldl
+#cgo ios CFLAGS: -x objective-c -fobjc-arc
+#cgo ios LDFLAGS: -framework UIKit -framework Foundation -framework CoreGraphics -framework CoreText -framework QuartzCore -framework IOSurface -framework WebKit -framework GameController -framework AVFoundation -framework AudioToolbox -framework CoreAudio -framework CoreFoundation
 
 #include <stdlib.h>
 #include "types/app.h"
@@ -20,7 +23,7 @@ package gui
 #elif defined(__APPLE__)
 #include <TargetConditionals.h>
 #if TARGET_OS_IPHONE
-#include "engine/iphone_daemon.c"
+#include "engine/iphone_daemon.m"
 #else
 #include "engine/darwin_daemon.c"
 #endif
