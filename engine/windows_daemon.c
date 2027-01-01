@@ -11,6 +11,7 @@
 #include "engine/shared/vulkan/vk.c"
 #include "engine/shared/audio/audio.c"
 #include "engine/shared/webview/webview.c"
+#include "engine/shared/image.c"
 #include "engine/windows/webview.c"
 #include "engine/windows/ui.c"
 
