@@ -36,6 +36,7 @@ import (
 	"embed"
 	"errors"
 	"fmt"
+	"image"
 	"math"
 	"reflect"
 	"slices"
@@ -86,7 +87,7 @@ type Container struct {
 }
 
 type element interface {
-	mount(e *C.Element, color string, m *mounter) error
+	mount(e *C.Element, from inherited, m *mounter) error
 }
 
 type AsyncFunc struct {
@@ -119,6 +120,7 @@ type Inputs struct {
 	value       string
 	queued      bool
 	fn          func(value string)
+	submit      func(value string)
 	shown       string
 	id          uintptr
 }
@@ -148,6 +150,11 @@ type WebViews struct {
 	owned bool
 }
 
+type Images struct {
+	Style   Styles
+	picture atomic.Pointer[picture]
+}
+
 type Styles struct {
 	Display               string
 	Width                 float32
@@ -158,6 +165,8 @@ type Styles struct {
 	MaxHeight             float32
 	BackgroundColor       string
 	Color                 string
+	FontSize              float32 // of the text; it also follows the text size chosen in the system
+	FontWeight            int     // 100 to 900: 400 is normal and 700 bold
 	BorderSize            float32
 	BorderColor           string
 	BorderRadiusUpLeft    float32
@@ -275,7 +284,7 @@ func checkStyle(where string, style *Styles) Styles {
 		return Styles{}
 	}
 	var e C.Element
-	if err := style.apply(&e, defaultColor, "block"); err != nil {
+	if err := style.apply(&e, inherited{defaultText, defaultText}, "block"); err != nil {
 		panic(fmt.Sprintf("gui: %s: %v", where, err))
 	}
 	return *style
@@ -617,6 +626,13 @@ func (in *Inputs) OnChange(fn func(value string)) *Inputs {
 	return in
 }
 
+// OnSubmit runs fn with the text when Enter is pressed in the input. On a phone it is the
+// keyboard's Done key, which also closes the keyboard.
+func (in *Inputs) OnSubmit(fn func(value string)) *Inputs {
+	in.submit = fn
+	return in
+}
+
 func (in *Inputs) Value() string {
 	in.mu.Lock()
 	defer in.mu.Unlock()
@@ -707,6 +723,28 @@ func (w *WebViews) SetURL(url string) *WebViews {
 	}
 	w.view.SetURL(url)
 	return w
+}
+
+// Image
+
+// Image adds an inline picture; give it one with SetImage. Without a size it takes the picture's,
+// a pixel for each unit, or less if its line has no room. With only a Width or only a Height the
+// other follows the picture's shape. With both it covers the box, which cuts what sticks out.
+func (c *Container) Image(style *Styles) *Images {
+	im := &Images{Style: checkStyle("image", style)}
+	c.add(im)
+	return im
+}
+
+// SetImage shows a copy of img, or nothing for nil. Elements that are given the same img share the
+// copy, so a list that is cleared and added again does not copy them again. To show what was drawn
+// on img after that, call SetImage again on the same element.
+func (im *Images) SetImage(img image.Image) *Images {
+	im.picture.Store(newPicture(img, im.picture.Load() != nil))
+	if running.Load() != nil {
+		markStale()
+	}
+	return im
 }
 
 // Text
@@ -858,24 +896,53 @@ func (s *Styles) merge(src Styles) {
 	}
 }
 
-func (s Styles) textColor(inherited string) string {
-	if s.Color != "" {
-		return s.Color
-	}
-	return inherited
+// textStyle is what an element takes from the ones around it when its own style does not say.
+type textStyle struct {
+	color      string
+	fontSize   float32
+	fontWeight int
 }
 
-func (s Styles) toC(inheritedColor, defaultDisplay string) (C.Style, error) {
+// inherited has it for a desktop and for the Mobile styles.
+type inherited struct {
+	desktop, mobile textStyle
+}
+
+var defaultText = textStyle{color: defaultColor}
+
+// inherit returns what the elements inside one with this style take from it.
+func (s *Styles) inherit(from inherited) inherited {
+	from = inherited{s.text(from.desktop), s.text(from.mobile)}
+	if s.Mobile != nil {
+		from.mobile = s.Mobile.text(from.mobile)
+	}
+	return from
+}
+
+func (s *Styles) text(from textStyle) textStyle {
+	if s.Color != "" {
+		from.color = s.Color
+	}
+	if s.FontSize != 0 {
+		from.fontSize = s.FontSize
+	}
+	if s.FontWeight != 0 {
+		from.fontWeight = s.FontWeight
+	}
+	return from
+}
+
+func (s Styles) toC(from textStyle, defaultDisplay string) (C.Style, error) {
 	if err := s.checkSizes(); err != nil {
 		return C.Style{}, err
 	}
-	textColor := s.textColor(inheritedColor)
+	text := s.text(from)
 	borderColor := s.BorderColor
 	if borderColor == "" {
-		borderColor = textColor
+		borderColor = text.color
 	}
 
-	color, err := parseColor("Color", textColor)
+	color, err := parseColor("Color", text.color)
 	if err != nil {
 		return C.Style{}, err
 	}
@@ -928,27 +995,29 @@ func (s Styles) toC(inheritedColor, defaultDisplay string) (C.Style, error) {
 		margin_left:                C.float(s.MarginLeft),
 		z_index:                    C.int32_t(s.ZIndex),
 		cursor:                     cursor,
+		font_size:                  C.float(text.fontSize),
+		font_weight:                C.int32_t(text.fontWeight),
 	}, nil
 }
 
-func (s *Styles) apply(e *C.Element, inheritedColor, defaultDisplay string) error {
-	var mobileHover *Styles
+func (s *Styles) apply(e *C.Element, from inherited, defaultDisplay string) error {
+	var mobile Styles
 	if s.Mobile != nil {
-		mobileHover = s.Mobile.Hover
+		mobile = *s.Mobile
 	}
-	hasHover := s.Hover != nil || mobileHover != nil
+	hasHover := s.Hover != nil || mobile.Hover != nil
 	var err error
-	if e.style, e.hover, err = s.withHover(nil, hasHover, inheritedColor, defaultDisplay); err != nil {
+	if e.style, e.hover, err = s.withHover(nil, hasHover, from.desktop, defaultDisplay); err != nil {
 		return err
 	}
 	e.has_hover = C.bool(hasHover)
-	if s.Mobile == nil {
+	if s.Mobile == nil && from.mobile == from.desktop {
 		return nil
 	}
 	m := *s
-	m.merge(*s.Mobile)
+	m.merge(mobile)
 	m.Hover = s.Hover
-	if e.mobile, e.mobile_hover, err = m.withHover(mobileHover, hasHover, inheritedColor, defaultDisplay); err != nil {
+	if e.mobile, e.mobile_hover, err = m.withHover(mobile.Hover, hasHover, from.mobile, defaultDisplay); err != nil {
 		return fmt.Errorf("mobile: %w", err)
 	}
 	e.has_mobile = true
@@ -956,10 +1025,10 @@ func (s *Styles) apply(e *C.Element, inheritedColor, defaultDisplay string) erro
 }
 
 // withHover converts s and, when hasHover, s with its Hover and then extra merged on top.
-func (s Styles) withHover(extra *Styles, hasHover bool, inheritedColor, defaultDisplay string) (C.Style, C.Style, error) {
+func (s Styles) withHover(extra *Styles, hasHover bool, from textStyle, defaultDisplay string) (C.Style, C.Style, error) {
 	h := s
 	s.Hover, s.Mobile = nil, nil
-	style, err := s.toC(inheritedColor, defaultDisplay)
+	style, err := s.toC(from, defaultDisplay)
 	if err != nil || !hasHover {
 		return style, style, err
 	}
@@ -969,7 +1038,7 @@ func (s Styles) withHover(extra *Styles, hasHover bool, inheritedColor, defaultD
 		}
 	}
 	s.Hover, s.Mobile = nil, nil
-	hover, err := s.toC(inheritedColor, defaultDisplay)
+	hover, err := s.toC(from, defaultDisplay)
 	if err != nil {
 		return style, style, fmt.Errorf("hover: %w", err)
 	}
@@ -978,8 +1047,11 @@ func (s Styles) withHover(extra *Styles, hasHover bool, inheritedColor, defaultD
 
 // checkSizes rejects NaN, infinities and negative sizes; only margins and widths (Percent) may be negative.
 func (s *Styles) checkSizes() error {
+	if s.FontWeight != 0 && (s.FontWeight < 100 || s.FontWeight > 900) {
+		return fmt.Errorf("FontWeight: %w %d (use 100 to 900; 400 is normal and 700 bold)", errInvalidSize, s.FontWeight)
+	}
 	ok := true
-	for _, v := range [...]float32{s.Height, s.MinHeight, s.MaxHeight,
+	for _, v := range [...]float32{s.Height, s.MinHeight, s.MaxHeight, s.FontSize,
 		s.BorderSize, s.BorderRadiusUpLeft, s.BorderRadiusUpRight, s.BorderRadiusDownLeft, s.BorderRadiusDownRight,
 		s.PaddingTop, s.PaddingRight, s.PaddingLeft, s.PaddingDown} {
 		ok = ok && v >= 0 && finite(v)

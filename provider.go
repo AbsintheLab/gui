@@ -44,7 +44,7 @@ func (a *App) Start() {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 
-	style, err := a.style.toC(defaultColor, "block")
+	style, err := a.style.toC(defaultText, "block")
 	if err != nil {
 		panic(fmt.Sprintf("gui: app: %v", err))
 	}
@@ -53,7 +53,7 @@ func (a *App) Start() {
 		m := a.style
 		m.merge(*a.style.Mobile)
 		m.Mobile = nil
-		if a.c.mobile, err = m.toC(defaultColor, "block"); err != nil {
+		if a.c.mobile, err = m.toC(defaultText, "block"); err != nil {
 			panic(fmt.Sprintf("gui: app: mobile: %v", err))
 		}
 		a.c.has_mobile = true
@@ -213,7 +213,7 @@ func (a *App) mount() (*mounter, error) {
 	}
 	m := &mounter{}
 	var err error
-	if m.root, m.rootLen, err = m.children(nodes, a.style.textColor(defaultColor)); err != nil {
+	if m.root, m.rootLen, err = m.children(nodes, a.style.inherit(inherited{defaultText, defaultText})); err != nil {
 		m.free()
 		return nil, err
 	}
@@ -234,7 +234,7 @@ func (a *App) rebuild() {
 	}
 	m := &mounter{}
 	var err error
-	if m.root, m.rootLen, err = m.children(nodes, a.style.textColor(defaultColor)); err != nil {
+	if m.root, m.rootLen, err = m.children(nodes, a.style.inherit(inherited{defaultText, defaultText})); err != nil {
 		m.free()
 		fmt.Fprintf(os.Stderr, "gui: adding elements: %v\n", err)
 		return
@@ -286,6 +286,7 @@ type mounter struct {
 	buttons   []*Buttons
 	inputs    []*Inputs
 	owned     []*web.View
+	pin       runtime.Pinner // the pictures that the window may be drawing
 	root      *C.Element
 	rootLen   C.size_t
 	pageTasks *mounter             // owns the page's Async tasks, which outlive a rebuild
@@ -305,6 +306,7 @@ func (m *mounter) free() {
 		C.free(b)
 	}
 	m.blocks, m.arena = nil, nil
+	m.pin.Unpin()
 	if m.pageTasks != nil {
 		m.pageTasks.free()
 		m.pageTasks = nil
@@ -364,8 +366,9 @@ func (m *mounter) cstring(s string) *C.char {
 
 // styleKey is a style as converted: equal keys give equal C styles within one mount.
 type styleKey struct {
-	style          Styles
-	color, display string
+	style   Styles
+	from    inherited
+	display string
 }
 
 type cStyles struct {
@@ -374,14 +377,14 @@ type cStyles struct {
 }
 
 // apply is Styles.apply with a cache, since many elements of a page share a style.
-func (m *mounter) apply(s *Styles, e *C.Element, color, display string) error {
-	key := styleKey{*s, color, display}
+func (m *mounter) apply(s *Styles, e *C.Element, from inherited, display string) error {
+	key := styleKey{*s, from, display}
 	if c, ok := m.styles[key]; ok {
 		e.style, e.hover, e.mobile, e.mobile_hover = c.style, c.hover, c.mobile, c.mobileHover
 		e.has_hover, e.has_mobile = c.hasHover, c.hasMobile
 		return nil
 	}
-	if err := s.apply(e, color, display); err != nil {
+	if err := s.apply(e, from, display); err != nil {
 		return err
 	}
 	if m.styles == nil {
@@ -405,7 +408,7 @@ func (m *mounter) register(v any) C.uintptr_t {
 	return id
 }
 
-func (m *mounter) children(nodes []element, color string) (*C.Element, C.size_t, error) {
+func (m *mounter) children(nodes []element, from inherited) (*C.Element, C.size_t, error) {
 	if len(nodes) == 0 {
 		return nil, 0, nil
 	}
@@ -414,7 +417,7 @@ func (m *mounter) children(nodes []element, color string) (*C.Element, C.size_t,
 	elements := unsafe.Slice(arr, len(nodes))
 	for i, n := range nodes {
 		m.count++
-		if err := n.mount(&elements[i], color, m); err != nil {
+		if err := n.mount(&elements[i], from, m); err != nil {
 			return nil, 0, err
 		}
 	}
@@ -465,18 +468,18 @@ func (m *mounter) asyncTasks(tasks []*AsyncFunc, a *App) (*C.AsyncFunc, C.size_t
 	return arr, C.size_t(len(tasks))
 }
 
-func (c *Containers) mount(e *C.Element, color string, m *mounter) error {
-	if err := m.apply(&c.Style, e, color, "block"); err != nil {
+func (c *Containers) mount(e *C.Element, from inherited, m *mounter) error {
+	if err := m.apply(&c.Style, e, from, "block"); err != nil {
 		return fmt.Errorf("%s: %w", c.name, err)
 	}
 	e.kind = c.kind
 	var err error
-	e.children, e.children_len, err = m.children(c.nodes, c.Style.textColor(color))
+	e.children, e.children_len, err = m.children(c.nodes, c.Style.inherit(from))
 	return err
 }
 
-func (b *Buttons) mount(e *C.Element, color string, m *mounter) error {
-	if err := m.apply(&b.Style, e, color, "inline"); err != nil {
+func (b *Buttons) mount(e *C.Element, from inherited, m *mounter) error {
+	if err := m.apply(&b.Style, e, from, "inline"); err != nil {
 		return fmt.Errorf("button %q: %w", b.Text, err)
 	}
 	e.kind = C.ELEMENT_BUTTON
@@ -490,8 +493,8 @@ func (b *Buttons) mount(e *C.Element, color string, m *mounter) error {
 	return nil
 }
 
-func (in *Inputs) mount(e *C.Element, color string, m *mounter) error {
-	if err := m.apply(&in.Style, e, color, "inline"); err != nil {
+func (in *Inputs) mount(e *C.Element, from inherited, m *mounter) error {
+	if err := m.apply(&in.Style, e, from, "inline"); err != nil {
 		return fmt.Errorf("input %q: %w", in.Placeholder, err)
 	}
 	e.kind = C.ELEMENT_INPUT
@@ -503,11 +506,14 @@ func (in *Inputs) mount(e *C.Element, color string, m *mounter) error {
 	e.input.value = m.cstring(value)
 	e.input.placeholder = m.cstring(in.Placeholder)
 	e.input.on_change = m.register(in)
+	if submit := in.submit; submit != nil {
+		e.input.on_submit = m.callback(func() { submit(in.Value()) })
+	}
 	return nil
 }
 
-func (v *Vulkans) mount(e *C.Element, color string, m *mounter) error {
-	if err := m.apply(&v.Style, e, color, "inline"); err != nil {
+func (v *Vulkans) mount(e *C.Element, from inherited, m *mounter) error {
+	if err := m.apply(&v.Style, e, from, "inline"); err != nil {
 		return fmt.Errorf("vulkan: %w", err)
 	}
 	e.kind = C.ELEMENT_VULKAN
@@ -522,8 +528,8 @@ func (v *Vulkans) mount(e *C.Element, color string, m *mounter) error {
 	return nil
 }
 
-func (w *WebViews) mount(e *C.Element, color string, m *mounter) error {
-	if err := m.apply(&w.Style, e, color, "block"); err != nil {
+func (w *WebViews) mount(e *C.Element, from inherited, m *mounter) error {
+	if err := m.apply(&w.Style, e, from, "block"); err != nil {
 		return fmt.Errorf("webview: %w", err)
 	}
 	e.kind = C.ELEMENT_WEBVIEW
@@ -556,8 +562,19 @@ func (w *WebViews) mount(e *C.Element, color string, m *mounter) error {
 	return nil
 }
 
-func (t *Texts) mount(e *C.Element, color string, m *mounter) error {
-	if err := m.apply(&t.Style, e, color, "inline"); err != nil {
+func (im *Images) mount(e *C.Element, from inherited, m *mounter) error {
+	if err := m.apply(&im.Style, e, from, "inline"); err != nil {
+		return fmt.Errorf("image: %w", err)
+	}
+	e.kind = C.ELEMENT_IMAGE
+	if p := im.picture.Load(); p != nil {
+		e.image = p.mount(m)
+	}
+	return nil
+}
+
+func (t *Texts) mount(e *C.Element, from inherited, m *mounter) error {
+	if err := m.apply(&t.Style, e, from, "inline"); err != nil {
 		return fmt.Errorf("text %q: %w", t.Text, err)
 	}
 	text, _ := t.current()

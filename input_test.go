@@ -28,3 +28,22 @@ func TestBindNilPointerPanics(t *testing.T) {
 	var p *int
 	(&Texts{}).Bind(p)
 }
+
+func TestOnSubmit(t *testing.T) {
+	a := New()
+	got := ""
+	a.Input(nil).SetValue("hi").OnSubmit(func(v string) { got = v })
+	a.Input(nil)
+	m, err := a.mount()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.free()
+	lookup(elementAt(m, 0).input.on_submit).(func())()
+	if got != "hi" {
+		t.Fatalf("got %q", got)
+	}
+	if elementAt(m, 1).input.on_submit != 0 {
+		t.Fatal("an input without OnSubmit must have none")
+	}
+}
