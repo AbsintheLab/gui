@@ -1,7 +1,7 @@
 # iOS and iPadOS
 
 The iOS engine (`engine/iphone_daemon.m`, `engine/ios/`) draws with UIKit, CoreGraphics and CoreText, and has the same features as the Windows and Linux engines:
-- layout, styles, `Mobile`, hover, text wrapping and z-index;
+- layout, styles, fonts, images, `Mobile`, hover, text wrapping and z-index;
 - inputs that use the system keyboard, with accents, IMEs, dictation and Paste;
 - `WebView` (WKWebView), `audio`, gamepads (GameController) and Async tasks;
 - `Vulkan()`, when the app bundles MoltenVK (see below).

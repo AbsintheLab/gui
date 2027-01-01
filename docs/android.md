@@ -1,7 +1,7 @@
 # Android
 
 The Android engine (`engine/android_daemon.c`, `engine/android/`) draws with the system's own canvas and text, and has the same features as the Windows and Linux engines:
-- layout, styles, `Mobile`, hover, text wrapping and z-index;
+- layout, styles, fonts, images, `Mobile`, hover, text wrapping and z-index;
 - inputs that use the system keyboard, with accents, emoji, its suggestions and Paste (hold a finger on the input);
 - `WebView` (the system's), `audio`, gamepads, `Vulkan()` and Async tasks.
 
@@ -37,7 +37,7 @@ The APK installs directly and on stores that take APKs. The Play Store only take
 
 - A tap clicks where the finger lifts, if it lifts on the element it went down on. Hover styles show while the finger is down. Dragging scrolls the page.
 - The content stays out of the status bar, the camera cutout and the navigation bar, and the focused input scrolls above the keyboard. The background is drawn behind all of them, and the bars' icons turn light or dark to contrast with it.
-- The text has the size people chose in the system's settings, and follows it when it changes.
+- The text has the size people chose in the system's settings, and follows it when it changes. Before Android 9, a `FontWeight` of 600 or more is bold and the others are normal.
 - Back (button or gesture) goes to the previous page, like `app.Back`. On the first page it leaves the app, which Android 12 and newer keep in the background as it was.
 - `app.Minimize` goes to the home screen, `app.Close` ends the app and `SetFullscreen` hides the system's bars. `SetSize`, `Maximize`, `SetFrameless` and `SetTransparent` do nothing.
 - In the background `audio` pauses and Vulkan views stop drawing. Async tasks go on until Android ends the process, which it may do at any time and without telling: save things as they change, not after `Start`.

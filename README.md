@@ -46,10 +46,11 @@ func main() {
 Every element takes a `*gui.Styles` (or `nil`). Sizes are logical pixels; `0` means automatic.
 
 - Containers: `Div`, `Main`, `Aside`, `Nav`, `Section`, `Footer`. They are `block` by default (full width, one per line).
-- Content: `Text`, `Button`, `Input`, `Vulkan`, `WebView`. They are `inline` by default (side by side, wrapping to the next line when they do not fit).
+- Content: `Text`, `Button`, `Input`, `Image`, `Vulkan`, `WebView`. They are `inline` by default (side by side, wrapping to the next line when they do not fit).
 - `Display` is `"block"`, `"inline"` or `"none"` (takes no space and is not drawn, with everything inside it).
-- Box: `Width`, `Height`, `MinWidth`, `MinHeight`, `MaxWidth`, `MaxHeight`, `PaddingTop/Right/Down/Left`, `MarginTop/Right/Down/Left` (margins may be negative), `BorderSize`, `BorderColor`, `BorderRadiusUpLeft/UpRight/DownLeft/DownRight`.
-- Paint: `BackgroundColor`, `Color` (text, inherited by children). Colors are `#RGB`, `#RGBA`, `#RRGGBB`, `#RRGGBBAA`, `transparent` or a basic name such as `white`.
+- Box: `Width`, `Height`, `MinWidth`, `MinHeight`, `MaxWidth`, `MaxHeight`, `PaddingTop/Right/Down/Left`, `MarginTop/Right/Down/Left` (margins may be negative), `BorderSize`, `BorderColor`, `BorderRadiusUpLeft/UpRight/DownLeft/DownRight`. A container whose `Height` or `MaxHeight` is too small for its content cuts it at the border.
+- Text: `Color`, `FontSize` and `FontWeight` (100 to 900; 400 is normal and 700 bold), all inherited by children, so the window's style sets them for the whole app. The font is the system's, and `FontSize` also follows the text size chosen in the system.
+- Paint: `BackgroundColor`. Colors are `#RGB`, `#RGBA`, `#RRGGBB`, `#RRGGBBAA`, `transparent` or a basic name such as `white`.
 - `ZIndex`, `Cursor` (`pointer`, `text`, `move`...), `Drag` (see the window section) and `Hover`, a style merged on top while the pointer is over the element.
 - `app.SetStyle(...)` styles the window itself: its background and padding.
 
@@ -124,7 +125,7 @@ app.Page("/settings", func(c *gui.Container) {
 Callbacks (`OnClick`, `OnChange`, `OnFrame`, `Async`) all run on one goroutine, so they never race each other and must not block: a `time.Sleep` there freezes the UI. To change state from another goroutine, wrap the change in `app.Do(func() { ... })`.
 
 - `Text.Bind(&value)` shows a variable (`string`, ints, uints, floats, `bool`, `time.Duration`...) and redraws when it changes after a callback. `Text.SetText`, `Button.SetText` and `Input.SetValue` update the screen at any time.
-- `Input` has `SetPlaceholder`, `SetValue`, `Value()` and `OnChange(func(value string))`.
+- `Input` has `SetPlaceholder`, `SetValue`, `Value()`, `OnChange(func(value string))` and `OnSubmit(func(value string))`, which runs on Enter or on the Done key of a phone's keyboard.
 
 ### Async tasks
 ```go
@@ -136,6 +137,28 @@ Declared inside a `Page`, a task runs only while that page is shown and starts o
 
 ### Frames
 `app.OnFrame(func(dt float64) { ... })` runs every frame with the seconds since the previous one (60 per second by default). `app.SetFPS(n)` changes the rate and caps continuous redraws of Vulkan views; `0` follows the display. An idle window without `OnFrame` or Vulkan views uses no CPU.
+
+## Images
+`Image()` shows an `image.Image`, so any Go decoder works:
+```go
+import (
+    "image"
+    _ "image/png" // one for each format: image/jpeg, image/gif...
+)
+
+file, err := os.Open("logo.png")
+if err != nil {
+    panic(err)
+}
+logo, _, err := image.Decode(file)
+file.Close()
+if err != nil {
+    panic(err)
+}
+app.Image(&gui.Styles{Width: 120}).SetImage(logo)
+```
+- With only a `Width` or only a `Height` the picture keeps its proportions; without either, it has a logical pixel for each of its own, or less if the line has no room. With both it covers the box and what sticks out is cut, which together with `BorderRadius...` makes a round avatar.
+- `SetImage` copies the pixels. Decode a file once and give the same `image.Image` to every element that shows it: they share the copy. After drawing on the image, call `SetImage` again on the same element.
 
 ## WebView
 `WebView()` shows a website inside the window with the system's own browser engine (WebView2 on Windows, WebKitGTK on Linux, the system's WebView on Android, WKWebView on iOS). The page lives in a `webview.View`, created apart from the element, like the camera of a Vulkan view: it is only created for real when it appears on screen, and stays alive if the page changes with `Navigate`.
