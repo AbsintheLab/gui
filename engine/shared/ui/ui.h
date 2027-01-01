@@ -6,14 +6,15 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "types/app.h"
+#include "engine/shared/image.h"
 #include "engine/shared/vulkan/vk.h"
 
 // The UI of the touch platforms, Android and iOS: elements, layout, hover, focus and inputs. The
 // system's own scroller moves the page, so every coordinate here is in the page: logical pixels
 // from its top-left corner, wherever it is scrolled to. UI thread only.
 //
-// engine/<os>/ui.h defines TextShape and Frame, what the system keeps for a shaped text and for a
-// Vulkan view's pixels, and includes this file.
+// engine/<os>/ui.h defines FontFace, TextShape and Frame, what the system keeps for a font, for a
+// shaped text and for a Vulkan view's pixels, and includes this file.
 
 typedef struct Ui Ui;
 
@@ -25,15 +26,26 @@ typedef struct {
     float top_left, top_right, bottom_right, bottom_left;
 } Radii;
 
+// The system's font at a style's size and weight.
+typedef struct Font {
+    float        size;   // 0 = the system's
+    int32_t      weight; // 0 = the system's
+    float        ascent;
+    float        line_height;
+    FontFace     face;
+    struct Font *next;
+} Font;
+
 typedef struct {
-    char     *utf8;
-    size_t    len;
-    TextShape shape;
-    bool      shaped;
-    float     natural; // width on one line
-    float     wrap;    // the width it wraps at, or 0
-    float     width;
-    float     height;
+    char       *utf8;
+    size_t      len;
+    const Font *font;
+    TextShape   shape;
+    bool        shaped;
+    float       natural; // width on one line
+    float       wrap;    // the width it wraps at, or 0
+    float       width;
+    float       height;
 } TextLayout;
 
 typedef struct {
@@ -43,14 +55,17 @@ typedef struct {
     uint8_t      hover_effect;
     bool         hovered;
     bool         has_hover;
-    bool         hidden; // Display none, itself or an ancestor
+    bool         hidden; // Display none, itself or an ancestor, or cut whole by one
+    bool         clips;  // a Div whose content does not fit its height, so it cuts it
     Style       *alt;    // the other width class's style and hover (Mobile), or NULL
     ptrdiff_t    parent;
     size_t       end;
     uintptr_t    on_click;
     uintptr_t    on_change;
+    uintptr_t    on_submit;
     size_t      *children;
     size_t       children_len;
+    const Font  *font; // of a Text, Button or Input
     TextLayout  *text;
     TextLayout  *placeholder;
     char        *value;
@@ -63,6 +78,7 @@ typedef struct {
     float        x;
     float        y;
     Rect         rect;
+    Rect         seen;    // the part of rect that no ancestor cuts
     Rect         content; // from rect's corner
     float        baseline;
     Radii        radii;
@@ -73,6 +89,7 @@ typedef struct {
     double       vk_start;
     uintptr_t    on_frame;
     uint64_t     view_id;
+    Image       *image;
 } Node;
 
 struct Ui {
@@ -80,8 +97,7 @@ struct Ui {
     ChangeHandler change_handler;
     void         *web_parent;
     float         scale; // device pixels per logical pixel
-    float         ascent;
-    float         line_height;
+    Font          font;  // the system's, and after it those that styles asked for
     uint32_t      background;
     float         pad_left, pad_top, pad_right, pad_bottom;         // the app's padding plus the insets
     float         inset_left, inset_top, inset_right, inset_bottom; // the safe area
@@ -144,7 +160,7 @@ static void host_background(uint32_t color);
 
 // ...its text, in the system font at the size people chose...
 
-static void   text_font(Ui *ui); // sets ascent and line_height
+static void   text_font(Ui *ui, Font *f); // sets face, ascent and line_height, also when they changed
 static void   text_shape(Ui *ui, TextLayout *const *texts, size_t len); // sets shape, width and height
 static void   text_wrap(Ui *ui, TextLayout *t);                         // at t->wrap; sets width and height
 static void   text_free(TextLayout *t);
@@ -160,6 +176,9 @@ static size_t text_next(const TextLayout *t, size_t at);
 static void draw_box(Ui *ui, Rect r, Radii radii, uint32_t color);
 static void draw_border(Ui *ui, Rect r, Radii radii, float width, uint32_t color);
 static void draw_text(Ui *ui, const TextLayout *t, float x, float y, uint32_t color, const Rect *clip);
+static void draw_image(Ui *ui, void *bitmap, Rect box, Radii radii, Rect whole); // cut to box
+static void push_clip(Ui *ui, Rect r);
+static void pop_clip(void);
 static void draw_vulkan(Ui *ui, Node *n);
 static void frame_free(Frame *f);
 
@@ -212,9 +231,10 @@ void ui_input_set_caret(Ui *ui, size_t caret);
 size_t ui_input_offset_at(const Ui *ui, float x);
 // Where the caret would be at a byte offset of the focused input.
 Rect ui_input_caret(Ui *ui, size_t at);
-// Whether another input follows the focused one, and moving to it.
+// Whether another input follows the focused one, unless this one has an OnSubmit.
 bool ui_input_has_next(const Ui *ui);
-void ui_input_next(Ui *ui);
+// Enter, or the on-screen keyboard's Next or Done: submits, and goes to the next input or lets go.
+void ui_input_done(Ui *ui);
 
 void ui_set_text(Ui *ui, uintptr_t id, const char *text, size_t len);
 void ui_set_input(Ui *ui, uintptr_t id, const char *text, size_t len);

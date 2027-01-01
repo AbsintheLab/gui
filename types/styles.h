@@ -59,6 +59,8 @@ typedef struct {
     int32_t z_index;
     Cursor  cursor;
     int32_t drag; // dragging it moves the window
+    float   font_size;   // 0 = the size of the system's text; it grows with the size people chose for that
+    int32_t font_weight; // 100 to 900, 0 = the system's
 } Style;
 
 #endif

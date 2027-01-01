@@ -59,7 +59,7 @@ static bool overlaps(const Rect *a, const Rect *b) {
 
 static bool is_container(const Node *n) {
     return n->kind != ELEMENT_BUTTON && n->kind != ELEMENT_INPUT && n->kind != ELEMENT_TEXT &&
-           n->kind != ELEMENT_VULKAN && n->kind != ELEMENT_WEBVIEW;
+           n->kind != ELEMENT_VULKAN && n->kind != ELEMENT_WEBVIEW && n->kind != ELEMENT_IMAGE;
 }
 
 static float inset_x(const Style *s) {
@@ -129,7 +129,26 @@ static void tl_free(TextLayout *t) {
     free(t);
 }
 
-static TextLayout *tl_new(Ui *ui, const char *text, size_t len) {
+// shortcut: every size and weight ever used stays loaded, drop the unused ones if an app animates them
+static const Font *font_of(Ui *ui, const Style *s) {
+    Font *f = &ui->font;
+    while (f->size != s->font_size || f->weight != s->font_weight) {
+        if (!f->next) {
+            Font *added = calloc(1, sizeof(*added));
+            if (!added) {
+                return &ui->font;
+            }
+            added->size = s->font_size;
+            added->weight = s->font_weight;
+            text_font(ui, added);
+            f->next = added;
+        }
+        f = f->next;
+    }
+    return f;
+}
+
+static TextLayout *tl_new(const Font *font, const char *text, size_t len) {
     TextLayout *t = calloc(1, sizeof(*t));
     char *copy = malloc(len + 1);
     if (!t || !copy) {
@@ -143,7 +162,8 @@ static TextLayout *tl_new(Ui *ui, const char *text, size_t len) {
     copy[len] = '\0';
     t->utf8 = copy;
     t->len = len;
-    t->height = ui->line_height;
+    t->font = font;
+    t->height = font->line_height;
     return t;
 }
 
@@ -164,8 +184,10 @@ static float text_height(const Ui *ui, const Node *n) {
     switch (n->kind) {
     case ELEMENT_VULKAN:  return VULKAN_HEIGHT;
     case ELEMENT_WEBVIEW: return WEBVIEW_HEIGHT;
-    case ELEMENT_INPUT:   return ui->line_height;
-    default:              return n->text ? n->text->height : ui->line_height;
+    case ELEMENT_INPUT:   return n->font->line_height;
+    case ELEMENT_IMAGE:
+        return !n->image ? 0 : maxf(n->width - inset_x(&n->style), 0) * (float)n->image->height / (float)n->image->width;
+    default:              return n->text ? n->text->height : ui->font.line_height;
     }
 }
 
@@ -227,9 +249,24 @@ static bool shape_texts(Ui *ui) {
     return resized;
 }
 
-static void set_text(Ui *ui, Node *n, const char *text, size_t len) {
+// Gives a node the font of its style, which a hover or Mobile style may have changed, or loaded again.
+static void refont(Ui *ui, Node *n) {
+    n->font = font_of(ui, &n->style);
+    TextLayout *of[2] = { n->text, n->placeholder };
+    for (int i = 0; i < 2; i++) {
+        if (of[i]) {
+            if (of[i]->shaped) {
+                text_free(of[i]);
+            }
+            of[i]->shaped = false;
+            of[i]->font = n->font;
+        }
+    }
+}
+
+static void set_text(Node *n, const char *text, size_t len) {
     TextLayout *old = n->text;
-    n->text = tl_new(ui, text, len);
+    n->text = tl_new(n->font, text, len);
     if (n->text && old) { // what shape_texts compares the new size with
         n->text->width = old->width;
         n->text->height = old->height;
@@ -247,13 +284,13 @@ static void wrap_text(Ui *ui, TextLayout *t, float limit) {
     text_wrap(ui, t);
 }
 
-// Takes a kept layout with the same text, looking a few ahead so additions and removals keep the
-// rest matched in order.
-static TextLayout *reuse_text(Ui *ui, const char *text, size_t len) {
+// Takes a kept layout with the same font and text, looking a few ahead so additions and removals
+// keep the rest matched in order.
+static TextLayout *reuse_text(Ui *ui, const Font *font, const char *text, size_t len) {
     size_t end = ui->reuse_at + 8 < ui->reuse_len ? ui->reuse_at + 8 : ui->reuse_len;
     for (size_t j = ui->reuse_at; j < end; j++) {
         TextLayout *t = ui->reuse[j];
-        if (t && t->len == len && memcmp(t->utf8, text, len) == 0) {
+        if (t && t->font == font && t->len == len && memcmp(t->utf8, text, len) == 0) {
             ui->reuse[j] = NULL;
             ui->reuse_at = j + 1;
             return t;
@@ -265,21 +302,24 @@ static TextLayout *reuse_text(Ui *ui, const char *text, size_t len) {
 static void init_text(Ui *ui, Node *n, const char *text) {
     text = text ? text : "";
     size_t len = strlen(text);
-    n->text = reuse_text(ui, text, len);
+    n->font = font_of(ui, &n->style);
+    n->text = reuse_text(ui, n->font, text, len);
     if (!n->text) {
-        n->text = tl_new(ui, text, len);
+        n->text = tl_new(n->font, text, len);
     }
 }
 
 // Input
 
-static void input_relayout(Ui *ui, Node *n) {
+static void input_relayout(Node *n) {
     tl_free(n->text);
-    n->text = n->value_len > 0 ? tl_new(ui, n->value, n->value_len) : NULL;
+    n->text = n->value_len > 0 ? tl_new(n->font, n->value, n->value_len) : NULL;
 }
 
 static void init_input(Ui *ui, Node *n, const Input *in) {
     n->on_change = in->on_change;
+    n->on_submit = in->on_submit;
+    n->font = font_of(ui, &n->style);
     const char *value = in->value ? in->value : "";
     n->value_len = strlen(value);
     n->value_cap = n->value_len + 1;
@@ -290,9 +330,9 @@ static void init_input(Ui *ui, Node *n, const Input *in) {
         n->value_len = n->value_cap = 0;
     }
     n->caret = n->value_len;
-    input_relayout(ui, n);
+    input_relayout(n);
     if (in->placeholder && in->placeholder[0]) {
-        n->placeholder = tl_new(ui, in->placeholder, strlen(in->placeholder));
+        n->placeholder = tl_new(n->font, in->placeholder, strlen(in->placeholder));
     }
 }
 
@@ -366,7 +406,7 @@ static void set_focus(Ui *ui, ptrdiff_t idx) {
 }
 
 static void input_changed(Ui *ui, Node *n) {
-    input_relayout(ui, n);
+    input_relayout(n);
     host_layout();
     if (ui->change_handler && n->on_change) {
         ui->change_handler(n->on_change, n->value);
@@ -448,6 +488,16 @@ static float content_pref_width(const Ui *ui, const Node *n) {
     case ELEMENT_WEBVIEW: return WEBVIEW_WIDTH;
     case ELEMENT_TEXT:
     case ELEMENT_BUTTON:  return n->text ? n->text->natural : 0;
+    case ELEMENT_IMAGE: {
+        if (!n->image) {
+            return 0;
+        }
+        // Its own width, or the one that keeps its proportions at the style's height.
+        const Style *s = &n->style;
+        float height = s->height > 0 ? s->height : (float)n->image->height + inset_y(s);
+        height = clamp_size(height, s->min_height, s->max_height) - inset_y(s);
+        return maxf(height, 0) * (float)n->image->width / (float)n->image->height;
+    }
     default:              break;
     }
     float widest = 0;
@@ -479,9 +529,9 @@ static void shape_node(const Ui *ui, Node *n) {
     float content_h = n->content.bottom - n->content.top;
 
     if (n->kind == ELEMENT_BUTTON || n->kind == ELEMENT_INPUT) {
-        n->baseline = n->content.top + (content_h - text_height(ui, n)) / 2 + ui->ascent;
+        n->baseline = n->content.top + (content_h - text_height(ui, n)) / 2 + n->font->ascent;
     } else if (n->kind == ELEMENT_TEXT) {
-        n->baseline = n->content.top + ui->ascent;
+        n->baseline = n->content.top + n->font->ascent;
     } else {
         n->baseline = height + s->margin_bottom;
     }
@@ -526,9 +576,9 @@ static void size_node(Ui *ui, Node *n, float available, float top) {
     }
     if (width <= 0) {
         float fill = available - s->margin_left - s->margin_right;
-        if (s->display == DISPLAY_BLOCK) {
+        if (s->display == DISPLAY_BLOCK && n->kind != ELEMENT_IMAGE) {
             width = fill;
-        } else if (is_container(n)) {
+        } else if (is_container(n) || n->kind == ELEMENT_IMAGE) {
             width = minf(content_pref_width(ui, n) + inset_x(s), maxf(fill, 0));
         } else {
             width = (n->kind == ELEMENT_TEXT ? text_width(n) : content_pref_width(ui, n)) + inset_x(s);
@@ -543,12 +593,14 @@ static void size_node(Ui *ui, Node *n, float available, float top) {
     } else {
         content_h = text_height(ui, n);
     }
-    float height = s->height > 0 ? s->height : content_h + inset_y(s);
+    // Without a Width, a picture's came from its Height and may have been limited, so the height follows it.
+    float height = s->height > 0 && (!n->image || s->width != 0) ? s->height : content_h + inset_y(s);
     if (n->kind == ELEMENT_WEBVIEW && s->height <= 0) {
         float bottom = ui->height - ui->pad_bottom - (UI_WEB_ABOVE_KEYBOARD ? keyboard_extra(ui) : 0);
         height = maxf(bottom - top - s->margin_bottom, height);
     }
     n->height = maxf(clamp_size(height, s->min_height, s->max_height), 0);
+    n->clips = is_container(n) && content_h + inset_y(s) > n->height + 0.01f;
 
     shape_node(ui, n);
 }
@@ -612,13 +664,42 @@ static float flow(Ui *ui, const size_t *kids, size_t len, float available, float
     return y + flush_line(ui, kids, line_first, len, y);
 }
 
-static void place_node(Ui *ui, Node *n, float left, float top) {
+static Rect overlap(Rect a, Rect b) {
+    return rect(maxf(a.left, b.left), maxf(a.top, b.top), minf(a.right, b.right), minf(a.bottom, b.bottom));
+}
+
+// clip is what the node's ancestors leave to be seen.
+static void place_node(Ui *ui, Node *n, float left, float top, Rect clip, bool hidden) {
     n->rect = rect(left, top, left + n->width, top + n->height);
-    n->hidden = n->style.display == DISPLAY_NONE || (n->parent >= 0 && ui->nodes[n->parent].hidden);
+    n->seen = overlap(n->rect, clip);
+    hidden = hidden || n->style.display == DISPLAY_NONE;
+    n->hidden = hidden || n->rect.left >= clip.right || n->rect.right <= clip.left ||
+                n->rect.top >= clip.bottom || n->rect.bottom <= clip.top;
+    if (n->clips) { // shortcut: a straight cut inside the border, clip to a shape if BorderRadius must round it
+        float border = n->border_width;
+        clip = overlap(clip, rect(left + border, top + border, n->rect.right - border, n->rect.bottom - border));
+    }
     for (size_t i = 0; i < n->children_len; i++) {
         Node *c = &ui->nodes[n->children[i]];
-        place_node(ui, c, n->rect.left + n->content.left + c->x, n->rect.top + n->content.top + c->y);
+        place_node(ui, c, n->rect.left + n->content.left + c->x, n->rect.top + n->content.top + c->y, clip, hidden);
     }
+}
+
+// Where a picture or a Vulkan view's pixels go: its content box, with corners that follow the box's own.
+static Rect frame_box(const Node *n) {
+    return (Rect){ n->rect.left + n->content.left, n->rect.top + n->content.top, n->rect.left + n->content.right,
+                   n->rect.top + n->content.bottom };
+}
+
+static Radii frame_radii(const Node *n) {
+    float left = n->content.left, top = n->content.top;
+    float right = n->width - n->content.right, bottom = n->height - n->content.bottom;
+    return (Radii){
+        maxf(n->radii.top_left - maxf(left, top), 0),
+        maxf(n->radii.top_right - maxf(right, top), 0),
+        maxf(n->radii.bottom_right - maxf(right, bottom), 0),
+        maxf(n->radii.bottom_left - maxf(left, bottom), 0),
+    };
 }
 
 static int web_px(const Ui *ui, float logical) {
@@ -637,10 +718,12 @@ static void place_webviews(Ui *ui) {
             web_place(n->view_id, 0, 0, 0, 0);
             continue;
         }
-        int left = web_px(ui, n->rect.left + n->content.left);
-        int top = web_px(ui, n->rect.top + n->content.top);
-        int right = web_px(ui, n->rect.left + n->content.right);
-        int bottom = web_px(ui, n->rect.top + n->content.bottom);
+        // shortcut: a Div that cuts it squeezes the page, give browser_place a clip if that matters
+        Rect box = overlap(n->seen, frame_box(n));
+        int left = web_px(ui, box.left);
+        int top = web_px(ui, box.top);
+        int right = web_px(ui, box.right);
+        int bottom = web_px(ui, box.bottom);
         web_place(n->view_id, left, top, right - left, bottom - top);
     }
 }
@@ -666,20 +749,20 @@ static void sync_animation(Ui *ui) {
 static void set_mobile(Ui *ui, bool mobile);
 
 static void layout(Ui *ui) {
-    if ((ui->width <= GUI_MOBILE_WIDTH) != ui->mobile) {
-        set_mobile(ui, !ui->mobile);
-    }
     float available = maxf(ui->width - ui->pad_left - ui->pad_right, 0);
     ui->content_h = ui->pad_top + flow(ui, ui->roots, ui->roots_len, available, ui->pad_top) + ui->pad_bottom;
     for (size_t i = 0; i < ui->roots_len; i++) {
         Node *n = &ui->nodes[ui->roots[i]];
-        place_node(ui, n, ui->pad_left + n->x, ui->pad_top + n->y);
+        place_node(ui, n, ui->pad_left + n->x, ui->pad_top + n->y, everything, false);
     }
     place_webviews(ui);
     sync_animation(ui);
 }
 
 void ui_flush(Ui *ui) {
+    if ((ui->width <= GUI_MOBILE_WIDTH) != ui->mobile) {
+        set_mobile(ui, !ui->mobile); // before the texts are shaped, since it may change their font
+    }
     bool resized = shape_texts(ui);
     if (!ui->dirty && !resized) {
         return;
@@ -781,6 +864,11 @@ static bool add_elements(Ui *ui, const Element *elements, size_t len, size_t *ou
             n->view_id = e->webview.view_id;
             web_attach(&e->webview, ui->web_parent);
             break;
+        case ELEMENT_IMAGE:
+            if ((n->image = e->image)) {
+                n->image->shown++;
+            }
+            break;
         default:
             if (e->children_len == 0) {
                 break;
@@ -809,31 +897,54 @@ static void draw_input(Ui *ui, Node *n) {
     } else {
         n->scroll = 0;
     }
+    float line_height = n->font->line_height;
     float left = n->rect.left + n->content.left;
-    float top = n->rect.top + n->content.top +
-                (n->content.bottom - n->content.top - ui->line_height) / 2;
+    float top = n->rect.top + n->content.top + (n->content.bottom - n->content.top - line_height) / 2;
     Rect box = { left, n->rect.top + n->content.top, n->rect.left + n->content.right, n->rect.top + n->content.bottom };
 
     if (n->value_len == 0 && n->placeholder) {
         uint32_t faded = (s->color & ~0xFFu) | ((s->color & 0xFF) / 2);
-        bool fits = n->placeholder->width <= box.right - box.left && ui->line_height <= box.bottom - box.top;
+        bool fits = n->placeholder->width <= box.right - box.left && line_height <= box.bottom - box.top;
         draw_text(ui, n->placeholder, left, top, faded, fits ? NULL : &box);
     } else if (n->text) {
-        bool fits = n->scroll <= 0 && n->text->width <= box.right - box.left && ui->line_height <= box.bottom - box.top;
+        bool fits = n->scroll <= 0 && n->text->width <= box.right - box.left && line_height <= box.bottom - box.top;
         draw_text(ui, n->text, left - n->scroll, top, s->color, fits ? NULL : &box);
     }
     if (focused && ui->window_active && ui->caret_on) {
         float x = left - n->scroll + caret_x(ui, n, n->caret);
         if (x >= box.left && x <= box.right) {
-            draw_box(ui, rect(x, top, x + CARET_WIDTH, top + ui->line_height), (Radii){ 0 }, s->color);
+            draw_box(ui, rect(x, top, x + CARET_WIDTH, top + line_height), (Radii){ 0 }, s->color);
         }
+    }
+}
+
+static void draw_picture(Ui *ui, Node *n) {
+    Rect box = frame_box(n);
+    float width = box.right - box.left, height = box.bottom - box.top;
+    if (width <= 0 || height <= 0) {
+        return;
+    }
+    // It covers the box; what a box of other proportions leaves out is cut evenly.
+    float scale = maxf(width / (float)n->image->width, height / (float)n->image->height);
+    float w = (float)n->image->width * scale, h = (float)n->image->height * scale;
+    int level = image_level(n->image, NULL, w * ui->scale, h * ui->scale);
+    if (level >= 0) {
+        float left = box.left + (width - w) / 2, top = box.top + (height - h) / 2;
+        draw_image(ui, n->image->bitmaps[level], box, frame_radii(n), rect(left, top, left + w, top + h));
     }
 }
 
 static void draw_node(Ui *ui, Node *n) {
     const Style *s = &n->style;
+    bool cut = memcmp(&n->seen, &n->rect, sizeof(n->rect)) != 0;
+    if (cut) {
+        push_clip(ui, n->seen);
+    }
     if (visible(s->background_color)) {
         draw_box(ui, n->rect, n->radii, s->background_color);
+    }
+    if (n->image) {
+        draw_picture(ui, n);
     }
     if (n->border_width > 0 && visible(s->border_color)) {
         draw_border(ui, n->rect, n->border_radii, n->border_width, s->border_color);
@@ -853,8 +964,11 @@ static void draw_node(Ui *ui, Node *n) {
     if (n->kind == ELEMENT_INPUT) {
         draw_input(ui, n);
     }
+    if (cut) {
+        pop_clip();
+    }
     if (n->vk) {
-        draw_vulkan(ui, n);
+        draw_vulkan(ui, n); // cuts itself
     }
 }
 
@@ -863,7 +977,7 @@ static bool nav_ring(const Ui *ui, Rect *ring) {
     if (ui->nav < 0 || ui->nodes[ui->nav].hidden) {
         return false;
     }
-    const Rect *r = &ui->nodes[ui->nav].rect;
+    const Rect *r = &ui->nodes[ui->nav].seen;
     *ring = (Rect){ r->left - FOCUS_MARGIN, r->top - FOCUS_MARGIN, r->right + FOCUS_MARGIN, r->bottom + FOCUS_MARGIN };
     return true;
 }
@@ -899,13 +1013,13 @@ void ui_paint_above(Ui *ui, const Node *n, Rect dirty) {
 
 bool ui_covered(const Ui *ui, const Node *n) {
     Rect ring;
-    if (nav_ring(ui, &ring) && overlaps(&ring, &n->rect)) {
+    if (nav_ring(ui, &ring) && overlaps(&ring, &n->seen)) {
         return true;
     }
     for (size_t i = order_of(ui, n) + 1; i < ui->nodes_len; i++) {
         const Node *m = &ui->nodes[ui->order[i]];
-        if (!m->hidden && m->kind != ELEMENT_WEBVIEW && m->rect.right > n->rect.left &&
-            m->rect.left < n->rect.right && m->rect.bottom > n->rect.top && m->rect.top < n->rect.bottom) {
+        if (!m->hidden && m->kind != ELEMENT_WEBVIEW && m->seen.right > n->seen.left &&
+            m->seen.left < n->seen.right && m->seen.bottom > n->seen.top && m->seen.top < n->seen.bottom) {
             return true;
         }
     }
@@ -930,7 +1044,7 @@ static ptrdiff_t hit_test(Ui *ui, float x, float y) {
     for (size_t i = ui->nodes_len; i-- > 0;) {
         size_t idx = ui->order[i];
         const Node *n = &ui->nodes[idx];
-        if (!n->hidden && x >= n->rect.left && x < n->rect.right && y >= n->rect.top && y < n->rect.bottom &&
+        if (!n->hidden && x >= n->seen.left && x < n->seen.right && y >= n->seen.top && y < n->seen.bottom &&
             inside_corners(n, x, y)) {
             return (ptrdiff_t)idx;
         }
@@ -960,6 +1074,9 @@ static uint8_t set_hovered(Ui *ui, size_t idx, bool on) {
     n->style = n->other;
     n->other = tmp;
     n->hovered = on;
+    if (n->font && n->font != font_of(ui, &n->style)) {
+        refont(ui, n);
+    }
     if (n->hover_effect & (HOVER_PAINT | HOVER_Z)) {
         host_redraw(n->rect);
     }
@@ -1082,6 +1199,9 @@ static void set_mobile(Ui *ui, bool mobile) {
         n->hovered = n->hovered && n->hover_effect;
         n->style = n->hovered ? next_hover : next;
         n->other = n->hovered ? next : next_hover;
+        if (n->font && n->font != font_of(ui, &n->style)) {
+            refont(ui, n);
+        }
     }
     if (any) {
         sort_by_z(ui);
@@ -1099,6 +1219,9 @@ static void free_nodes(Ui *ui) {
         vkview_destroy(n->vk);
         if (n->kind == ELEMENT_WEBVIEW) {
             web_detach(n->view_id);
+        }
+        if (n->image) {
+            n->image->shown--;
         }
         free(n->children);
         free(n->value);
@@ -1156,7 +1279,7 @@ Ui *ui_create(const App *app, void *web_parent, float width, float height, float
     ui->scale = scale;
     ui->background = ~app->style.background_color; // so apply_app_style reports the first one
     apply_app_style(ui);
-    text_font(ui);
+    text_font(ui, &ui->font);
     if (!build_nodes(ui, app->children, app->children_len)) {
         ui_destroy(ui);
         return NULL;
@@ -1173,6 +1296,11 @@ void ui_destroy(Ui *ui) {
         host_animate(false);
     }
     free_nodes(ui);
+    images_sweep(true);
+    for (Font *f = ui->font.next, *next; f; f = next) {
+        next = f->next;
+        free(f);
+    }
     free(ui);
 }
 
@@ -1237,6 +1365,7 @@ void ui_set_root(Ui *ui, const Element *children, size_t len, bool keep) {
         }
     }
     web_sweep();
+    images_sweep(false);
     host_layout();
     if (!keep) {
         host_scroll_to(0, false);
@@ -1290,14 +1419,12 @@ void ui_set_keyboard(Ui *ui, float covered) {
 
 void ui_set_font(Ui *ui, float scale) {
     ui->scale = scale;
-    text_font(ui);
+    for (Font *f = &ui->font; f; f = f->next) {
+        text_font(ui, f);
+    }
     for (size_t i = 0; i < ui->nodes_len; i++) {
-        TextLayout *of[2] = { ui->nodes[i].text, ui->nodes[i].placeholder };
-        for (int j = 0; j < 2; j++) {
-            if (of[j] && of[j]->shaped) {
-                text_free(of[j]);
-                of[j]->shaped = false;
-            }
+        if (ui->nodes[i].font) {
+            refont(ui, &ui->nodes[i]);
         }
     }
     relayout(ui);
@@ -1493,13 +1620,16 @@ Rect ui_input_caret(Ui *ui, size_t at) {
     }
     Node *n = &ui->nodes[ui->focused];
     input_scroll(ui, n);
-    float top = n->rect.top + n->content.top + (n->content.bottom - n->content.top - ui->line_height) / 2;
+    float top = n->rect.top + n->content.top + (n->content.bottom - n->content.top - n->font->line_height) / 2;
     float x = n->rect.left + n->content.left - n->scroll + caret_x(ui, n, at < n->value_len ? at : n->value_len);
-    return rect(x, top, x + CARET_WIDTH, top + ui->line_height);
+    return rect(x, top, x + CARET_WIDTH, top + n->font->line_height);
 }
 
 static ptrdiff_t next_input(const Ui *ui) {
-    for (size_t i = (size_t)(ui->focused + 1); ui->focused >= 0 && i < ui->nodes_len; i++) {
+    if (ui->focused < 0 || ui->nodes[ui->focused].on_submit) {
+        return -1;
+    }
+    for (size_t i = (size_t)(ui->focused + 1); i < ui->nodes_len; i++) {
         if (ui->nodes[i].kind == ELEMENT_INPUT && !ui->nodes[i].hidden) {
             return (ptrdiff_t)i;
         }
@@ -1511,8 +1641,15 @@ bool ui_input_has_next(const Ui *ui) {
     return next_input(ui) >= 0;
 }
 
-void ui_input_next(Ui *ui) {
+void ui_input_done(Ui *ui) {
+    if (ui->focused < 0) {
+        return;
+    }
+    uintptr_t submit = ui->nodes[ui->focused].on_submit;
     nav_set(ui, next_input(ui));
+    if (submit && ui->handler) {
+        ui->handler(submit);
+    }
 }
 
 bool ui_input_at(Ui *ui, float x, float y) {
@@ -1530,7 +1667,7 @@ void ui_set_text(Ui *ui, uintptr_t id, const char *text, size_t len) {
     if (id >= ui->nodes_len || (ui->nodes[id].kind != ELEMENT_TEXT && ui->nodes[id].kind != ELEMENT_BUTTON)) {
         return;
     }
-    set_text(ui, &ui->nodes[id], text, len);
+    set_text(&ui->nodes[id], text, len);
     host_layout(); // shape_texts tells whether anything else has to move
 }
 
@@ -1546,7 +1683,7 @@ void ui_set_input(Ui *ui, uintptr_t id, const char *text, size_t len) {
         n->value[len] = 0;
     }
     n->caret = n->value_len;
-    input_relayout(ui, n);
+    input_relayout(n);
     host_layout();
     host_redraw(n->rect);
     if ((ptrdiff_t)id == ui->focused) {

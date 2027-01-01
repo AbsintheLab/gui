@@ -10,6 +10,7 @@
 #include "types/texts.h"
 #include "types/scene.h"
 #include "types/webview.h"
+#include "types/images.h"
 
 typedef enum {
     ELEMENT_DIV,
@@ -23,6 +24,7 @@ typedef enum {
     ELEMENT_TEXT,
     ELEMENT_VULKAN,
     ELEMENT_WEBVIEW,
+    ELEMENT_IMAGE,
 } ElementKind;
 
 typedef struct Element {
@@ -38,6 +40,7 @@ typedef struct Element {
     Text            text;
     Scene           scene;
     WebView         webview;
+    Image          *image; // NULL = nothing to show yet
     struct Element *children;
     size_t          children_len;
 } Element;

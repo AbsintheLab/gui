@@ -8,6 +8,7 @@ typedef struct {
     const char *value;
     const char *placeholder;
     uintptr_t   on_change;
+    uintptr_t   on_submit; // Enter, or 0
 } Input;
 
 #endif
