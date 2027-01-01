@@ -4,12 +4,15 @@
 
 #include <jni.h>
 
+// A font is a TextPaint of GuiText.java, found by its id.
+typedef int FontFace;
+
 // A shaped text lives in GuiText.java, found by its id.
 typedef struct {
     int id;
 } TextShape;
 
-// A Vulkan view's pixels, in a Bitmap that Gui.java also keeps by its id.
+// The pixels of a Vulkan view or a picture, in a Bitmap that Gui.java also keeps by its id.
 typedef struct {
     jobject bitmap;
     int     id;

@@ -17,7 +17,7 @@ static struct {
     jmethodID ready, layout, redraw, scroll_to, background, blinking, animate, keyboard, input, lock, backable,
               window, frame, over;
     jfieldID  ops;
-    jmethodID metrics, shape, wrap, caret, hit, step;
+    jmethodID font, shape, wrap, caret, hit, step;
     jmethodID web_create, web_destroy, web_place, web_command;
 } java;
 

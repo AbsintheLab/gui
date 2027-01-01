@@ -4,11 +4,14 @@ import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.graphics.Bitmap;
+import android.graphics.BitmapShader;
 import android.graphics.Canvas;
+import android.graphics.Matrix;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.Rect;
 import android.graphics.RectF;
+import android.graphics.Shader;
 import android.os.Build;
 import android.text.InputType;
 import android.text.Selection;
@@ -32,7 +35,7 @@ import android.view.inputmethod.InputMethodManager;
 final class GuiPage extends ViewGroup {
     // What to draw, as engine/android/ui.c writes it.
     private static final int BOX = 0, ROUND = 1, SHAPE = 2, BORDER = 3, BORDER_SHAPE = 4, TEXT = 5, CLIP = 6,
-        CLIP_SHAPE = 7, RESTORE = 8, FRAME = 9;
+        CLIP_SHAPE = 7, RESTORE = 8, FRAME = 9, IMAGE = 10;
     private static final int PRESSED_MS = 64; // how long a quick tap shows its hover style
 
     /** Where a browser sits in the page. */
@@ -95,7 +98,8 @@ final class GuiPage extends ViewGroup {
 
     private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint stroke = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint image = new Paint(Paint.FILTER_BITMAP_FLAG);
+    private final Paint image = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+    private final Matrix matrix = new Matrix();
     private final Path path = new Path();
     private final RectF box = new RectF();
     private final float[] radii = new float[8];
@@ -191,8 +195,7 @@ final class GuiPage extends ViewGroup {
                 i += 11;
                 break;
             case TEXT:
-                GuiText.paint.setColor(o[i + 1]);
-                GuiText.all[o[i + 2]].draw(c, f(o[i + 3]), f(o[i + 4]), f(o[i + 5]));
+                GuiText.all[o[i + 2]].draw(c, o[i + 1], f(o[i + 3]), f(o[i + 4]), f(o[i + 5]));
                 i += 6;
                 break;
             case CLIP:
@@ -215,6 +218,19 @@ final class GuiPage extends ViewGroup {
                     c.drawBitmap(b, f(o[i + 2]), f(o[i + 3]), image);
                 }
                 i += 4;
+                break;
+            case IMAGE:
+                Bitmap picture = Gui.frames[o[i + 1]];
+                float left = f(o[i + 10]);
+                float top = f(o[i + 11]);
+                matrix.setScale((f(o[i + 12]) - left) / picture.getWidth(), (f(o[i + 13]) - top) / picture.getHeight());
+                matrix.postTranslate(left, top);
+                Shader shader = new BitmapShader(picture, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
+                shader.setLocalMatrix(matrix);
+                image.setShader(shader);
+                c.drawPath(shape(o, i + 2), image);
+                image.setShader(null);
+                i += 14;
                 break;
             default:
                 return;

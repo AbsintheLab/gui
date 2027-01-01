@@ -16,6 +16,7 @@
 #include "engine/shared/vulkan/vk.c"
 #include "engine/shared/audio/audio.c"
 #include "engine/shared/webview/webview.c"
+#include "engine/shared/image.c"
 #include "engine/android/jni.c"
 #include "engine/android/ui.h"
 #include "engine/android/webview.c"
@@ -364,7 +365,7 @@ static void native_scrolled(JNIEnv *e, jclass c, jint y, jboolean by_hand) {
     }
     float to = (float)y / window_scale;
     if (by_hand) {
-        engine_mouse(GUI_MOUSE_SCROLL, 0, (to - engine_ui->scroll_y) / (engine_ui->line_height * 3));
+        engine_mouse(GUI_MOUSE_SCROLL, 0, (to - engine_ui->scroll_y) / (engine_ui->font.line_height * 3));
     }
     ui_scrolled(engine_ui, to);
 }
@@ -547,15 +548,6 @@ static const char *key_name(int code, uint32_t unicode) {
     return buf;
 }
 
-// Enter, or the keyboard's Next or Done.
-static void input_done(void) {
-    if (ui_input_has_next(engine_ui)) {
-        ui_input_next(engine_ui);
-    } else {
-        ui_blur(engine_ui);
-    }
-}
-
 // The flags of Gui.java.
 enum { KEY_SHIFT = 1, KEY_REMOTE = 2, KEY_REPEAT = 4 };
 
@@ -589,7 +581,7 @@ static jboolean native_key(JNIEnv *e, jclass c, jint code, jint unicode, jint fl
     }
     if (ui_input_focused(engine_ui)) {
         if (key == UI_KEY_ENTER) {
-            input_done();
+            ui_input_done(engine_ui);
         } else if (key == UI_KEY_ESCAPE) {
             ui_blur(engine_ui);
         } else {
@@ -632,8 +624,8 @@ static void native_edited(JNIEnv *e, jclass c, jstring text, jint caret) {
 static void native_done(JNIEnv *e, jclass c) {
     (void)e;
     (void)c;
-    if (engine_ui && ui_input_focused(engine_ui)) {
-        input_done();
+    if (engine_ui) {
+        ui_input_done(engine_ui);
     }
 }
 
@@ -831,7 +823,7 @@ JNIEXPORT jint JNI_OnLoad(JavaVM *vm, void *reserved) {
     METHOD(gui_class, window, "window", "(I)V");
     METHOD(gui_class, frame, "frame", "(III)Landroid/graphics/Bitmap;");
     METHOD(gui_class, over, "over", "()V");
-    METHOD(text_class, metrics, "metrics", "()[I");
+    METHOD(text_class, font, "font", "(IFI)[I");
     METHOD(text_class, shape, "shape", "([C[I)V");
     METHOD(text_class, wrap, "wrap", "(II)J");
     METHOD(text_class, caret, "caret", "(II)F");

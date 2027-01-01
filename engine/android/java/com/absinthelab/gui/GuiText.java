@@ -3,25 +3,30 @@ package com.absinthelab.gui;
 import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Paint;
+import android.graphics.Typeface;
+import android.os.Build;
 import android.text.Layout;
 import android.text.StaticLayout;
 import android.text.TextPaint;
 import android.util.DisplayMetrics;
 import android.util.TypedValue;
 import java.text.BreakIterator;
+import java.util.Arrays;
 
-/** A text C measured and draws by its id, in the system font at the size people chose. */
+/** A text C measured and draws by its id, in the system font scaled to the size people chose. */
 final class GuiText {
     private static final float SIZE_SP = 16;
 
-    static final TextPaint paint = new TextPaint(Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG);
     static GuiText[] all = new GuiText[256];
+    private static TextPaint[] fonts = new TextPaint[4];
 
     private final String text;
+    private final TextPaint paint;
     private int[] starts; // where each line begins, or null for a single line
 
-    private GuiText(String text) {
+    private GuiText(String text, TextPaint paint) {
         this.text = text;
+        this.paint = paint;
         int lines = 1;
         for (int i = text.indexOf('\n'); i >= 0; i = text.indexOf('\n', i + 1)) {
             lines++;
@@ -34,23 +39,38 @@ final class GuiText {
         }
     }
 
-    private static float density;
+    private static DisplayMetrics display;
+    private static float density, size;
 
     /** Returns whether the display or the text size is not what the texts were measured for. */
     static boolean load(Context context) {
-        DisplayMetrics display = context.getResources().getDisplayMetrics();
-        float size = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, SIZE_SP, display);
-        if (display.density == density && size == paint.getTextSize()) {
+        display = context.getResources().getDisplayMetrics();
+        float now = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, SIZE_SP, display);
+        if (display.density == density && now == size) {
             return false;
         }
         density = display.density;
-        paint.setTextSize(size);
+        size = now;
         return true;
     }
 
-    /** The line's height and its baseline, which is also what C spaces lines by. */
-    static int[] metrics() {
-        Paint.FontMetricsInt m = paint.getFontMetricsInt();
+    /**
+     * Loads a font, with 0 for the system's size or weight. Returns the line's height and its
+     * baseline, which is also what C spaces lines by.
+     */
+    static int[] font(int id, float size, int weight) {
+        TextPaint p = new TextPaint(Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG);
+        p.setTextSize(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, size > 0 ? size : SIZE_SP, display));
+        if (weight > 0 && Build.VERSION.SDK_INT >= 28) {
+            p.setTypeface(Typeface.create(Typeface.DEFAULT, weight, false));
+        } else if (weight >= 600) {
+            p.setTypeface(Typeface.DEFAULT_BOLD); // Android 8 and older have no weights in between
+        }
+        if (id >= fonts.length) {
+            fonts = Arrays.copyOf(fonts, id * 2);
+        }
+        fonts[id] = p;
+        Paint.FontMetricsInt m = p.getFontMetricsInt();
         return new int[] { m.descent - m.ascent + m.leading, -m.ascent };
     }
 
@@ -68,26 +88,26 @@ final class GuiText {
     }
 
     /**
-     * Shapes many texts at once: info holds an id and a length for each, chars their text end to
-     * end. Replaces them with the width's bits and the number of lines.
+     * Shapes many texts at once: info holds an id, a length and a font for each, chars their text
+     * end to end. Replaces the first two with the width's bits and the number of lines.
      */
     static void shape(char[] chars, int[] info) {
         int at = 0;
-        for (int i = 0; i < info.length; i += 2) {
+        for (int i = 0; i < info.length; i += 3) {
             int id = info[i];
             int len = info[i + 1];
             if (id >= all.length) {
-                all = java.util.Arrays.copyOf(all, Math.max(id + 1, all.length * 2));
+                all = Arrays.copyOf(all, Math.max(id + 1, all.length * 2));
             }
-            GuiText t = new GuiText(new String(chars, at, len));
+            GuiText t = new GuiText(new String(chars, at, len), fonts[info[i + 2]]);
             at += len;
             all[id] = t;
             float width = 0;
             if (t.starts == null) {
-                width = paint.measureText(t.text);
+                width = t.paint.measureText(t.text);
             } else {
                 for (int j = 0; j < t.starts.length; j++) {
-                    width = Math.max(width, paint.measureText(t.text, t.starts[j], t.end(j)));
+                    width = Math.max(width, t.paint.measureText(t.text, t.starts[j], t.end(j)));
                 }
             }
             info[i] = Float.floatToRawIntBits(width);
@@ -98,7 +118,8 @@ final class GuiText {
     /** Breaks a text into lines of at most limit pixels: the width's bits and the number of lines. */
     static long wrap(int id, int limit) {
         String text = all[id].text;
-        GuiText t = new GuiText(text);
+        TextPaint paint = all[id].paint;
+        GuiText t = new GuiText(text, paint);
         all[id] = t;
         float width = 0;
         if (limit > 0) {
@@ -123,12 +144,12 @@ final class GuiText {
 
     static float caret(int id, int at) {
         String s = all[id].text;
-        return paint.getRunAdvance(s, 0, s.length(), 0, s.length(), false, Math.min(at, s.length()));
+        return all[id].paint.getRunAdvance(s, 0, s.length(), 0, s.length(), false, Math.min(at, s.length()));
     }
 
     static int hit(int id, float x) {
         String s = all[id].text;
-        return paint.getOffsetForAdvance(s, 0, s.length(), 0, s.length(), false, x);
+        return all[id].paint.getOffsetForAdvance(s, 0, s.length(), 0, s.length(), false, x);
     }
 
     /** The edge of the character people see before or after at. */
@@ -139,7 +160,8 @@ final class GuiText {
         return to == BreakIterator.DONE ? at : to;
     }
 
-    void draw(Canvas c, float x, float y, float lineHeight) {
+    void draw(Canvas c, int color, float x, float y, float lineHeight) {
+        paint.setColor(color);
         if (starts == null) {
             c.drawText(text, x, y, paint);
             return;

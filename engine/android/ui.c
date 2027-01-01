@@ -37,15 +37,20 @@ static float float_of(jint bits) {
     return f;
 }
 
-static void text_font(Ui *ui) {
+static void text_font(Ui *ui, Font *f) {
+    static int loaded;
+    if (f != &ui->font && f->face == 0) {
+        f->face = ++loaded;
+    }
     jint m[2] = { 0, 0 };
-    jintArray got = (*env)->CallStaticObjectMethod(env, text_class, java.metrics);
+    jintArray got = (*env)->CallStaticObjectMethod(env, text_class, java.font, (jint)f->face, (jfloat)f->size,
+                                                   (jint)f->weight);
     if (java_ok() && got) {
         (*env)->GetIntArrayRegion(env, got, 0, 2, m);
         (*env)->DeleteLocalRef(env, got);
     }
-    ui->line_height = (float)m[0] / ui->scale;
-    ui->ascent = (float)m[1] / ui->scale;
+    f->line_height = (float)m[0] / ui->scale;
+    f->ascent = (float)m[1] / ui->scale;
 }
 
 static void text_shape(Ui *ui, TextLayout *const *texts, size_t len) {
@@ -54,10 +59,10 @@ static void text_shape(Ui *ui, TextLayout *const *texts, size_t len) {
         total += texts[i]->len;
         texts[i]->shape.id = id_take(&text_ids);
         texts[i]->width = 0;
-        texts[i]->height = ui->line_height;
+        texts[i]->height = texts[i]->font->line_height;
     }
     jchar *chars = malloc((total + 1) * sizeof(*chars));
-    jint *info = malloc(len * 2 * sizeof(*info));
+    jint *info = malloc(len * 3 * sizeof(*info));
     if (!chars || !info) {
         free(chars);
         free(info);
@@ -66,22 +71,23 @@ static void text_shape(Ui *ui, TextLayout *const *texts, size_t len) {
     size_t at = 0;
     for (size_t i = 0; i < len; i++) {
         size_t units = utf16_from(texts[i]->utf8, texts[i]->len, chars + at);
-        info[i * 2] = texts[i]->shape.id;
-        info[i * 2 + 1] = (jint)units;
+        info[i * 3] = texts[i]->shape.id;
+        info[i * 3 + 1] = (jint)units;
+        info[i * 3 + 2] = texts[i]->font->face;
         at += units;
     }
     jcharArray jchars = (*env)->NewCharArray(env, (jsize)at);
-    jintArray jinfo = jchars ? (*env)->NewIntArray(env, (jsize)len * 2) : NULL;
+    jintArray jinfo = jchars ? (*env)->NewIntArray(env, (jsize)len * 3) : NULL;
     if (jinfo) {
         (*env)->SetCharArrayRegion(env, jchars, 0, (jsize)at, chars);
-        (*env)->SetIntArrayRegion(env, jinfo, 0, (jsize)len * 2, info);
+        (*env)->SetIntArrayRegion(env, jinfo, 0, (jsize)len * 3, info);
         (*env)->CallStaticVoidMethod(env, text_class, java.shape, jchars, jinfo);
     }
     if (java_ok() && jinfo) {
-        (*env)->GetIntArrayRegion(env, jinfo, 0, (jsize)len * 2, info);
+        (*env)->GetIntArrayRegion(env, jinfo, 0, (jsize)len * 3, info);
         for (size_t i = 0; i < len; i++) {
-            texts[i]->width = float_of(info[i * 2]) / ui->scale;
-            texts[i]->height = (float)info[i * 2 + 1] * ui->line_height;
+            texts[i]->width = float_of(info[i * 3]) / ui->scale;
+            texts[i]->height = (float)info[i * 3 + 1] * texts[i]->font->line_height;
         }
     }
     (*env)->DeleteLocalRef(env, jinfo);
@@ -95,7 +101,7 @@ static void text_wrap(Ui *ui, TextLayout *t) {
     jlong got = (*env)->CallStaticLongMethod(env, text_class, java.wrap, (jint)t->shape.id, limit);
     if (java_ok()) {
         t->width = float_of((jint)(got >> 32)) / ui->scale;
-        t->height = (float)(jint)got * ui->line_height;
+        t->height = (float)(jint)got * t->font->line_height;
     }
 }
 
@@ -130,7 +136,8 @@ static size_t text_next(const TextLayout *t, size_t at) {
 // Drawing
 
 // The operations of GuiPage.java.
-enum { OP_BOX, OP_ROUND, OP_SHAPE, OP_BORDER, OP_BORDER_SHAPE, OP_TEXT, OP_CLIP, OP_CLIP_SHAPE, OP_RESTORE, OP_FRAME };
+enum { OP_BOX, OP_ROUND, OP_SHAPE, OP_BORDER, OP_BORDER_SHAPE, OP_TEXT, OP_CLIP, OP_CLIP_SHAPE, OP_RESTORE, OP_FRAME,
+       OP_IMAGE };
 
 static jint  *ops;
 static size_t ops_len;
@@ -219,22 +226,30 @@ static void draw_border(Ui *ui, Rect r, Radii radii, float width, uint32_t color
     }
 }
 
+static void push_clip(Ui *ui, Rect r) {
+    op(OP_CLIP);
+    op_rect(snap(ui, r));
+}
+
+static void pop_clip(void) {
+    op(OP_RESTORE);
+}
+
 static void draw_text(Ui *ui, const TextLayout *t, float x, float y, uint32_t color, const Rect *clip) {
     if (!t->shaped) {
         return;
     }
     if (clip) {
-        op(OP_CLIP);
-        op_rect(snap(ui, *clip));
+        push_clip(ui, *clip);
     }
     op(OP_TEXT);
     op_color(color);
     op(t->shape.id);
     op_float(roundf(x * ui->scale));
-    op_float(roundf((y + ui->ascent) * ui->scale));
-    op_float(ui->line_height * ui->scale);
+    op_float(roundf((y + t->font->ascent) * ui->scale));
+    op_float(t->font->line_height * ui->scale);
     if (clip) {
-        op(OP_RESTORE);
+        pop_clip();
     }
 }
 
@@ -265,9 +280,39 @@ static bool frame_size(Frame *f, int width, int height) {
     return true;
 }
 
+void *image_create(void *target, const uint8_t *pixels, int width, int height) {
+    (void)target;
+    AndroidBitmapInfo info;
+    void *to;
+    Frame *f = calloc(1, sizeof(*f));
+    if (!f || !frame_size(f, width, height)) {
+        free(f);
+        return NULL;
+    }
+    if (AndroidBitmap_getInfo(env, f->bitmap, &info) == 0 && AndroidBitmap_lockPixels(env, f->bitmap, &to) == 0) {
+        for (int y = 0; y < height; y++) {
+            memcpy((uint8_t *)to + (size_t)y * info.stride, pixels + (size_t)y * width * 4, (size_t)width * 4);
+        }
+        AndroidBitmap_unlockPixels(env, f->bitmap);
+    }
+    return f;
+}
+
+void image_release(void *bitmap) {
+    frame_free(bitmap);
+    free(bitmap);
+}
+
+static void draw_image(Ui *ui, void *bitmap, Rect box, Radii radii, Rect whole) {
+    op(OP_IMAGE);
+    op(((Frame *)bitmap)->id);
+    op_rect(snap(ui, box));
+    op_radii(ui, radii);
+    op_rect(snap(ui, whole));
+}
+
 static void draw_vulkan(Ui *ui, Node *n) {
-    Rect box = snap(ui, (Rect){ n->rect.left + n->content.left, n->rect.top + n->content.top,
-                                n->rect.left + n->content.right, n->rect.top + n->content.bottom });
+    Rect box = snap(ui, frame_box(n));
     int width = (int)(box.right - box.left), height = (int)(box.bottom - box.top);
     if (width <= 0 || height <= 0 || !frame_size(&n->frame, width, height)) {
         return;
@@ -287,6 +332,7 @@ static void draw_vulkan(Ui *ui, Node *n) {
     if (n->on_frame && ui->handler) {
         ui->handler(n->on_frame);
     }
+    push_clip(ui, n->seen);
     bool round = !square(n->radii);
     if (round) {
         op(OP_CLIP_SHAPE);
@@ -300,4 +346,5 @@ static void draw_vulkan(Ui *ui, Node *n) {
     if (round) {
         op(OP_RESTORE);
     }
+    pop_clip();
 }
