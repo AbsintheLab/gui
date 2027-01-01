@@ -191,11 +191,7 @@ static const char *key_name(UIKey *key) {
 - (void)insertText:(NSString *)text {
     if ([text isEqualToString:@"\n"]) { // Return: Next or Done
         self.markedLen = 0;
-        if (ui_input_has_next(engine_ui)) {
-            ui_input_next(engine_ui);
-        } else {
-            ui_blur(engine_ui);
-        }
+        ui_input_done(engine_ui);
         return;
     }
     if ([text isEqualToString:@"\t"]) { // the iPad's on-screen keyboard has it too

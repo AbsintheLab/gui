@@ -67,6 +67,7 @@ static void engine_warn(const char *format, ...) {
 #include "engine/shared/vulkan/vk.c"
 #include "engine/shared/audio/audio.c"
 #include "engine/shared/webview/webview.c"
+#include "engine/shared/image.c"
 #include "engine/ios/ui.h"
 #include "engine/ios/webview.m"
 #include "engine/ios/async.c"

@@ -2,24 +2,29 @@
 #import <UIKit/UIKit.h>
 #include "engine/shared/ui/utf.c"
 
-// Text, shaped by CoreText in the system font at the size people chose for reading (Dynamic Type).
+// Text, shaped by CoreText in the system font scaled to the size people chose for reading (Dynamic Type).
 
-static CTFontRef       text_face;
-static CFDictionaryRef text_attributes;
-
-static void text_font(Ui *ui) {
-    if (text_face) {
-        CFRelease(text_attributes);
-        CFRelease(text_face);
+static void text_font(Ui *ui, Font *f) {
+    UIFont *font = [UIFont preferredFontForTextStyle:UIFontTextStyleBody];
+    if (f->size > 0 || f->weight > 0) {
+        const UIFontWeight weights[] = {
+            UIFontWeightUltraLight, UIFontWeightThin, UIFontWeightLight, UIFontWeightRegular, UIFontWeightMedium,
+            UIFontWeightSemibold, UIFontWeightBold, UIFontWeightHeavy, UIFontWeightBlack,
+        };
+        CGFloat size = f->size > 0 ? [[UIFontMetrics defaultMetrics] scaledValueForValue:f->size] : font.pointSize;
+        font = [UIFont systemFontOfSize:size weight:weights[f->weight > 0 ? (f->weight + 50) / 100 - 1 : 3]];
     }
-    text_face = (CTFontRef)CFBridgingRetain([UIFont preferredFontForTextStyle:UIFontTextStyleBody]);
+    if (f->face) {
+        CFRelease(f->face);
+    }
+    CTFontRef face = (__bridge CTFontRef)font;
     const void *keys[] = { kCTFontAttributeName, kCTForegroundColorFromContextAttributeName };
-    const void *values[] = { text_face, kCFBooleanTrue };
-    text_attributes = CFDictionaryCreate(NULL, keys, values, 2, &kCFTypeDictionaryKeyCallBacks,
-                                         &kCFTypeDictionaryValueCallBacks);
-    float height = (float)(CTFontGetAscent(text_face) + CTFontGetDescent(text_face) + CTFontGetLeading(text_face));
-    ui->ascent = (float)CTFontGetAscent(text_face);
-    ui->line_height = ceilf(height * ui->scale) / ui->scale; // whole pixels, so every line is as sharp
+    const void *values[] = { face, kCFBooleanTrue };
+    f->face = CFDictionaryCreate(NULL, keys, values, 2, &kCFTypeDictionaryKeyCallBacks,
+                                 &kCFTypeDictionaryValueCallBacks);
+    float height = (float)(CTFontGetAscent(face) + CTFontGetDescent(face) + CTFontGetLeading(face));
+    f->ascent = (float)CTFontGetAscent(face);
+    f->line_height = ceilf(height * ui->scale) / ui->scale; // whole pixels, so every line is as sharp
 }
 
 static CFStringRef text_string(const char *utf8, size_t len) {
@@ -50,7 +55,7 @@ static void text_lines(Ui *ui, TextLayout *t) {
     TextShape *s = &t->shape;
     lines_free(s);
     t->width = 0;
-    t->height = ui->line_height;
+    t->height = t->font->line_height;
     CFIndex total = s->str ? CFAttributedStringGetLength(s->str) : 0;
     if (total == 0) {
         return;
@@ -97,14 +102,14 @@ static void text_lines(Ui *ui, TextLayout *t) {
     }
     char last = t->utf8[t->len - 1];
     size_t lines = s->lines_len + (last == '\n' || last == '\r'); // ends in an empty line
-    t->height = (float)(lines > 0 ? lines : 1) * ui->line_height;
+    t->height = (float)(lines > 0 ? lines : 1) * t->font->line_height;
 }
 
 static void text_shape(Ui *ui, TextLayout *const *texts, size_t len) {
     for (size_t i = 0; i < len; i++) {
         TextLayout *t = texts[i];
         CFStringRef s = text_string(t->utf8, t->len);
-        t->shape = (TextShape){ .str = s ? CFAttributedStringCreate(NULL, s, text_attributes) : NULL };
+        t->shape = (TextShape){ .str = s ? CFAttributedStringCreate(NULL, s, t->font->face) : NULL };
         if (s) {
             CFRelease(s);
         }
@@ -246,60 +251,105 @@ static void draw_border(Ui *ui, Rect r, Radii radii, float width, uint32_t color
     CGContextStrokePath(canvas);
 }
 
+static void push_clip(Ui *ui, Rect r) {
+    CGContextSaveGState(canvas);
+    CGContextClipToRect(canvas, snap(ui, r));
+}
+
+static void pop_clip(void) {
+    CGContextRestoreGState(canvas);
+}
+
 static void draw_text(Ui *ui, const TextLayout *t, float x, float y, uint32_t color, const Rect *clip) {
     const TextShape *s = &t->shape;
     if (!t->shaped || s->lines_len == 0) {
         return;
     }
     if (clip) {
-        CGContextSaveGState(canvas);
-        CGContextClipToRect(canvas, snap(ui, *clip));
+        push_clip(ui, *clip);
     }
     set_fill(color);
     CGContextSetTextMatrix(canvas, CGAffineTransformMakeScale(1, -1));
     // Only the lines that show, with one to spare for what sticks out of its line.
     CGRect shown = CGContextGetClipBoundingBox(canvas);
     if (!CGRectIsEmpty(shown)) {
-        float first = floorf(((float)CGRectGetMinY(shown) - y) / ui->line_height) - 1;
-        float last = floorf(((float)CGRectGetMaxY(shown) - y) / ui->line_height) + 1;
+        float line_height = t->font->line_height;
+        float first = floorf(((float)CGRectGetMinY(shown) - y) / line_height) - 1;
+        float last = floorf(((float)CGRectGetMaxY(shown) - y) / line_height) + 1;
         for (size_t i = first > 0 ? (size_t)first : 0; i < s->lines_len && (float)i <= last; i++) {
-            float baseline = y + (float)i * ui->line_height + ui->ascent;
+            float baseline = y + (float)i * line_height + t->font->ascent;
             CGContextSetTextPosition(canvas, snapped(ui, x), snapped(ui, baseline));
             CTLineDraw(s->lines[i], canvas);
         }
     }
     if (clip) {
-        CGContextRestoreGState(canvas);
+        pop_clip();
     }
 }
 
-// Where a Vulkan view's pixels go: its content box, with corners that follow the box's own.
-static Rect frame_box(const Node *n) {
-    return (Rect){ n->rect.left + n->content.left, n->rect.top + n->content.top, n->rect.left + n->content.right,
-                   n->rect.top + n->content.bottom };
+void *image_create(void *target, const uint8_t *pixels, int width, int height) {
+    (void)target;
+    CFDataRef data = CFDataCreate(NULL, pixels, (CFIndex)width * height * 4);
+    if (!data) {
+        return NULL;
+    }
+    CGDataProviderRef from = CGDataProviderCreateWithCFData(data);
+    CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGImageRef image = CGImageCreate((size_t)width, (size_t)height, 8, 32, (size_t)width * 4, space,
+                                     (CGBitmapInfo)kCGImageAlphaPremultipliedLast, from, NULL, true,
+                                     kCGRenderingIntentDefault);
+    CGColorSpaceRelease(space);
+    CGDataProviderRelease(from);
+    CFRelease(data);
+    return image;
 }
 
-static Radii frame_radii(const Node *n) {
-    float left = n->content.left, top = n->content.top;
-    float right = n->width - n->content.right, bottom = n->height - n->content.bottom;
-    return (Radii){
-        maxf(n->radii.top_left - maxf(left, top), 0),
-        maxf(n->radii.top_right - maxf(right, top), 0),
-        maxf(n->radii.bottom_right - maxf(right, bottom), 0),
-        maxf(n->radii.bottom_left - maxf(left, bottom), 0),
-    };
+void image_release(void *bitmap) {
+    CGImageRelease(bitmap);
+}
+
+static void draw_image(Ui *ui, void *bitmap, Rect box, Radii radii, Rect whole) {
+    CGRect to = snap(ui, whole);
+    CGContextSaveGState(canvas);
+    put_shape(snap(ui, box), radii);
+    CGContextClip(canvas);
+    CGContextTranslateCTM(canvas, 0, 2 * CGRectGetMidY(to)); // CoreGraphics draws pictures from the bottom up
+    CGContextScaleCTM(canvas, 1, -1);
+    CGContextDrawImage(canvas, to, bitmap);
+    CGContextRestoreGState(canvas);
+}
+
+// The part of a Vulkan view's pixels that no ancestor cuts, and its corners.
+// shortcut: they are square on a side that is cut, intersect the paths if a cut may cross a round one
+static CGRect frame_seen(const Ui *ui, const Node *n, Radii *radii) {
+    Rect box = frame_box(n), seen = overlap(box, n->seen);
+    *radii = frame_radii(n);
+    if (seen.top > box.top) {
+        radii->top_left = radii->top_right = 0;
+    }
+    if (seen.right < box.right) {
+        radii->top_right = radii->bottom_right = 0;
+    }
+    if (seen.bottom < box.bottom) {
+        radii->bottom_right = radii->bottom_left = 0;
+    }
+    if (seen.left > box.left) {
+        radii->bottom_left = radii->top_left = 0;
+    }
+    return snap(ui, seen);
 }
 
 // The view's pixels lie over the tiles, and what is above it lies over them (GuiFrame). So nothing
 // that comes after it is drawn on the tile where they are.
 static void draw_vulkan(Ui *ui, Node *n) {
-    CGRect box = snap(ui, frame_box(n));
+    Radii radii;
+    CGRect box = frame_seen(ui, n, &radii);
     if (!n->frame.view || box.size.width <= 0 || box.size.height <= 0) {
         return;
     }
     CGMutablePathRef p = CGPathCreateMutable();
     CGPathAddRect(p, NULL, CGRectUnion(CGContextGetClipBoundingBox(canvas), CGRectInset(box, -1, -1)));
-    add_shape(p, box, frame_radii(n));
+    add_shape(p, box, radii);
     CGContextBeginPath(canvas);
     CGContextAddPath(canvas, p);
     CGContextEOClip(canvas);

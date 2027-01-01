@@ -4,6 +4,9 @@
 
 #import <CoreText/CoreText.h>
 
+// The attributes of a text in the font.
+typedef CFDictionaryRef FontFace;
+
 // A text shaped by CoreText: a line for every line break, its own or a wrap's.
 typedef struct {
     CFAttributedStringRef str;

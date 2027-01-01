@@ -87,12 +87,14 @@ static UIView *window_strip;   // under the status bar while the page is scrolle
 }
 
 - (void)place:(const Node *)n {
-    self.frame = snap(engine_ui, frame_box(n));
+    CGRect box = snap(engine_ui, frame_box(n));
+    self.frame = box;
     self.hidden = n->hidden;
     self.opaque = (n->style.background_color & 0xFF) == 0xFF;
 
-    Radii r = frame_radii(n);
-    bool even = uniform(r);
+    Radii r;
+    CGRect seen = frame_seen(engine_ui, n, &r);
+    bool even = uniform(r) && CGRectEqualToRect(seen, box);
     self.layer.cornerRadius = even ? r.top_left : 0;
     self.layer.masksToBounds = even && r.top_left > 0;
     if (even) {
@@ -101,7 +103,7 @@ static UIView *window_strip;   // under the status bar while the page is scrolle
         if (!_corners) {
             self.layer.mask = _corners = [CAShapeLayer layer];
         }
-        CGPathRef path = shape_create(self.bounds, r);
+        CGPathRef path = shape_create(CGRectOffset(seen, -box.origin.x, -box.origin.y), r);
         _corners.path = path;
         CGPathRelease(path);
     }
@@ -414,7 +416,7 @@ static GuiScroll *engine_scroll;
         return;
     }
     if (_by_finger) {
-        engine_mouse(GUI_MOUSE_SCROLL, 0, (y - engine_ui->scroll_y) / (engine_ui->line_height * 3));
+        engine_mouse(GUI_MOUSE_SCROLL, 0, (y - engine_ui->scroll_y) / (engine_ui->font.line_height * 3));
     }
     if (view.decelerating) {
         _flung = CACurrentMediaTime();
@@ -605,7 +607,7 @@ static CGPoint in_window(CGPoint p) {
     CGFloat dx = _wheel_last.x - t.x, dy = _wheel_last.y - t.y;
     _wheel_last = t;
     if (dx != 0 || dy != 0) {
-        engine_mouse(GUI_MOUSE_SCROLL, dx / (engine_ui->line_height * 3), dy / (engine_ui->line_height * 3));
+        engine_mouse(GUI_MOUSE_SCROLL, dx / (engine_ui->font.line_height * 3), dy / (engine_ui->font.line_height * 3));
     }
 }
 
@@ -664,7 +666,7 @@ static CGPoint in_window(CGPoint p) {
     (void)interaction;
     switch ((Cursor)[(NSNumber *)region.identifier intValue]) {
     case CURSOR_TEXT:
-        return [UIPointerStyle styleWithShape:[UIPointerShape beamWithPreferredLength:engine_ui->line_height
+        return [UIPointerStyle styleWithShape:[UIPointerShape beamWithPreferredLength:engine_ui->font.line_height
                                                                                  axis:UIAxisVertical]
                               constrainedAxes:UIAxisNeither];
     case CURSOR_NONE:
