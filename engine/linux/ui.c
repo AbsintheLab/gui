@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "engine/linux/ui.h"
+#include "engine/shared/image.h"
 #include "engine/shared/vulkan/vk.h"
 #include "engine/shared/webview/webview.h"
 
@@ -43,12 +44,14 @@ typedef struct {
     uint8_t      hover_effect;
     bool         hovered;
     bool         has_hover;
-    bool         hidden; // Display none, itself or an ancestor
+    bool         hidden; // Display none, itself or an ancestor, or cut whole by one
+    bool         clips;  // a Div whose content does not fit its height, so it cuts it
     Style       *alt; // the other width class's style and hover (Mobile), or NULL
     ptrdiff_t    parent;
     size_t       end;
     uintptr_t    on_click;
     uintptr_t    on_change;
+    uintptr_t    on_submit;
     size_t      *children;
     size_t       children_len;
     PangoLayout *text;
@@ -68,6 +71,7 @@ typedef struct {
     float        x;
     float        y;
     Rect         rect;
+    Rect         seen; // the part of rect that no ancestor cuts
     Rect         content;
     float        baseline;
     Radii        radii;
@@ -78,11 +82,14 @@ typedef struct {
     gint64       vk_start;
     uintptr_t    on_frame;
     uint64_t     view_id;
+    Image       *image;
 } Node;
 
 // A text layout kept from the previous build of the same page, with its measurements.
 typedef struct {
     ElementKind  kind;
+    float        font_size;
+    int32_t      font_weight;
     PangoLayout *text;
     float        width, height, baseline, natural, wrap;
 } Reuse;
@@ -110,7 +117,6 @@ struct Ui {
     float         pointer_y;
     bool          has_pointer;
     float         line_height;
-    float         line_baseline;
     Node         *nodes;
     size_t       *order;
     size_t        nodes_len;
@@ -169,7 +175,7 @@ static Rect rect(float left, float top, float right, float bottom) {
 
 static bool is_container(const Node *n) {
     return n->kind != ELEMENT_BUTTON && n->kind != ELEMENT_INPUT && n->kind != ELEMENT_TEXT &&
-           n->kind != ELEMENT_VULKAN && n->kind != ELEMENT_WEBVIEW;
+           n->kind != ELEMENT_VULKAN && n->kind != ELEMENT_WEBVIEW && n->kind != ELEMENT_IMAGE;
 }
 
 static float inset_x(const Style *s) {
@@ -229,9 +235,29 @@ static void rounded_rect(cairo_t *cr, Rect r, Radii rad) {
     cairo_close_path(cr);
 }
 
-static PangoLayout *text_layout(Ui *ui, const char *text, size_t len) {
+static bool same_font(const Style *a, const Style *b) {
+    return a->font_size == b->font_size && a->font_weight == b->font_weight;
+}
+
+// What is not set here is the system's. A size in points grows with the text size picked in Settings.
+static void set_font(PangoLayout *layout, const Style *s) {
+    PangoFontDescription *font = pango_font_description_new();
+    if (s->font_size > 0) {
+        pango_font_description_set_size(font, (int)(s->font_size * 0.75f * PANGO_SCALE + 0.5f));
+    }
+    if (s->font_weight > 0) {
+        pango_font_description_set_weight(font, (PangoWeight)s->font_weight);
+    }
+    pango_layout_set_font_description(layout, font);
+    pango_font_description_free(font);
+}
+
+static PangoLayout *text_layout(Ui *ui, const Style *s, const char *text, size_t len) {
     // One shared context: a context per layout costs memory and time on every page build.
     PangoLayout *layout = pango_layout_new(gtk_widget_get_pango_context(ui->widget));
+    if (s->font_size > 0 || s->font_weight > 0) {
+        set_font(layout, s);
+    }
     pango_layout_set_text(layout, text ? text : "", text ? (int)len : 0);
     return layout;
 }
@@ -244,11 +270,18 @@ static void measure_text(PangoLayout *layout, float *width, float *height, float
     *baseline = (float)pango_layout_get_baseline(layout) / PANGO_SCALE;
 }
 
+static void measure_line(Ui *ui, const Style *s, float *height, float *baseline) {
+    PangoLayout *probe = text_layout(ui, s, "Ag", 2);
+    float width;
+    measure_text(probe, &width, height, baseline);
+    g_object_unref(probe);
+}
+
 static void set_text(Ui *ui, Node *n, const char *text, size_t len) {
     if (n->text) {
         pango_layout_set_text(n->text, text ? text : "", text ? (int)len : 0);
     } else {
-        n->text = text_layout(ui, text, len);
+        n->text = text_layout(ui, &n->style, text, len);
     }
     if (n->wrap_width > 0) {
         pango_layout_set_width(n->text, -1); // layout wraps it again to the new width
@@ -269,13 +302,14 @@ static void wrap_text(Node *n, float limit) {
     measure_text(n->text, &n->text_width, &n->text_height, &n->text_baseline);
 }
 
-// Takes a kept layout with the same kind and text, looking a few ahead so additions and
+// Takes a kept layout with the same kind, font and text, looking a few ahead so additions and
 // removals keep the rest matched in order.
 static bool reuse_text(Ui *ui, Node *n, const char *text) {
     size_t end = ui->reuse_at + 8 < ui->reuse_len ? ui->reuse_at + 8 : ui->reuse_len;
     for (size_t j = ui->reuse_at; j < end; j++) {
         Reuse *r = &ui->reuse[j];
-        if (r->text && r->kind == n->kind && strcmp(pango_layout_get_text(r->text), text ? text : "") == 0) {
+        if (r->text && r->kind == n->kind && r->font_size == n->style.font_size && r->font_weight == n->style.font_weight &&
+            strcmp(pango_layout_get_text(r->text), text ? text : "") == 0) {
             n->text = r->text;
             n->text_width = r->width;
             n->text_height = r->height;
@@ -314,15 +348,34 @@ static void input_relayout(Ui *ui, Node *n) {
     n->text_width = 0;
     if (n->value_len > 0) {
         float height, baseline;
-        n->text = text_layout(ui, n->value, n->value_len);
+        n->text = text_layout(ui, &n->style, n->value, n->value_len);
         measure_text(n->text, &n->text_width, &height, &baseline);
+    }
+}
+
+// Measures a node again when a hover or Mobile style with another font took over.
+static void refont(Ui *ui, Node *n) {
+    if (n->kind == ELEMENT_INPUT) {
+        measure_line(ui, &n->style, &n->text_height, &n->text_baseline);
+        input_relayout(ui, n);
+        if (n->placeholder) {
+            set_font(n->placeholder, &n->style);
+        }
+        return;
+    }
+    if (n->text) {
+        set_font(n->text, &n->style);
+        pango_layout_set_width(n->text, -1);
+        measure_text(n->text, &n->text_width, &n->text_height, &n->text_baseline);
+        n->natural_width = n->text_width;
+        n->wrap_width = 0;
     }
 }
 
 static void init_input(Ui *ui, Node *n, const Input *in) {
     n->on_change = in->on_change;
-    n->text_height = ui->line_height;
-    n->text_baseline = ui->line_baseline;
+    n->on_submit = in->on_submit;
+    measure_line(ui, &n->style, &n->text_height, &n->text_baseline);
 
     const char *value = in->value ? in->value : "";
     n->value_len = strlen(value);
@@ -337,7 +390,7 @@ static void init_input(Ui *ui, Node *n, const Input *in) {
     input_relayout(ui, n);
 
     if (in->placeholder && in->placeholder[0]) {
-        n->placeholder = text_layout(ui, in->placeholder, strlen(in->placeholder));
+        n->placeholder = text_layout(ui, &n->style, in->placeholder, strlen(in->placeholder));
     }
 }
 
@@ -556,6 +609,16 @@ static float content_pref_width(const Ui *ui, const Node *n) {
     if (n->kind == ELEMENT_BUTTON) {
         return n->text_width;
     }
+    if (n->kind == ELEMENT_IMAGE) {
+        if (!n->image) {
+            return 0;
+        }
+        // Its own width, or the one that keeps its proportions at the style's height.
+        const Style *s = &n->style;
+        float height = s->height > 0 ? s->height : (float)n->image->height + inset_y(s);
+        height = clamp_size(height, s->min_height, s->max_height) - inset_y(s);
+        return maxf(height, 0) * (float)n->image->width / (float)n->image->height;
+    }
     float widest = 0;
     float line = 0;
     for (size_t i = 0; i < n->children_len; i++) {
@@ -627,9 +690,9 @@ static void size_node(Ui *ui, Node *n, float available, float top) {
     }
     if (width <= 0) {
         float fill = available - s->margin_left - s->margin_right;
-        if (s->display == DISPLAY_BLOCK) {
+        if (s->display == DISPLAY_BLOCK && n->kind != ELEMENT_IMAGE) {
             width = fill;
-        } else if (is_container(n)) {
+        } else if (is_container(n) || n->kind == ELEMENT_IMAGE) {
             width = minf(content_pref_width(ui, n) + inset_x(s), maxf(fill, 0));
         } else {
             width = (n->kind == ELEMENT_TEXT ? n->text_width : content_pref_width(ui, n)) + inset_x(s);
@@ -642,11 +705,16 @@ static void size_node(Ui *ui, Node *n, float available, float top) {
         content_h = flow(ui, n->children, n->children_len, maxf(n->width - inset_x(s), 0),
                          top + maxf(s->border_size, 0) + s->padding_top);
     }
-    float height = s->height > 0 ? s->height : content_h + inset_y(s);
+    if (n->image) {
+        content_h = maxf(n->width - inset_x(s), 0) * (float)n->image->height / (float)n->image->width;
+    }
+    // Without a Width, a picture's came from its Height and may have been limited, so the height follows it.
+    float height = s->height > 0 && (!n->image || s->width != 0) ? s->height : content_h + inset_y(s);
     if (n->kind == ELEMENT_WEBVIEW && s->height <= 0) {
         height = maxf(ui->layout_h - top - s->margin_bottom - ui->pad_bottom, height);
     }
     n->height = maxf(clamp_size(height, s->min_height, s->max_height), 0);
+    n->clips = is_container(n) && content_h + inset_y(s) > n->height + 0.01f;
 
     shape_node(n);
 }
@@ -710,12 +778,24 @@ static float flow(Ui *ui, const size_t *kids, size_t len, float available, float
     return y + flush_line(ui, kids, line_first, len, y);
 }
 
-static void place_node(Ui *ui, Node *n, float left, float top) {
+static Rect overlap(Rect a, Rect b) {
+    return rect(maxf(a.left, b.left), maxf(a.top, b.top), minf(a.right, b.right), minf(a.bottom, b.bottom));
+}
+
+// clip is what the node's ancestors leave to be seen.
+static void place_node(Ui *ui, Node *n, float left, float top, Rect clip, bool hidden) {
     n->rect = rect(left, top, left + n->width, top + n->height);
-    n->hidden = n->style.display == DISPLAY_NONE || (n->parent >= 0 && ui->nodes[n->parent].hidden);
+    n->seen = overlap(n->rect, clip);
+    hidden = hidden || n->style.display == DISPLAY_NONE;
+    n->hidden = hidden || n->rect.left >= clip.right || n->rect.right <= clip.left ||
+                n->rect.top >= clip.bottom || n->rect.bottom <= clip.top;
+    if (n->clips) { // shortcut: a straight cut inside the border, clip to a path if BorderRadius must round it
+        float border = n->border_width;
+        clip = overlap(clip, rect(left + border, top + border, n->rect.right - border, n->rect.bottom - border));
+    }
     for (size_t i = 0; i < n->children_len; i++) {
         Node *c = &ui->nodes[n->children[i]];
-        place_node(ui, c, n->rect.left + n->content.left + c->x, n->rect.top + n->content.top + c->y);
+        place_node(ui, c, n->rect.left + n->content.left + c->x, n->rect.top + n->content.top + c->y, clip, hidden);
     }
 }
 
@@ -735,10 +815,13 @@ static void place_webviews(Ui *ui) {
             web_place(n->view_id, 0, 0, 0, 0);
             continue;
         }
-        int left = webview_px(n->rect.left + n->content.left);
-        int top = webview_px(n->rect.top + n->content.top);
-        int right = webview_px(n->rect.left + n->content.right);
-        int bottom = webview_px(n->rect.top + n->content.bottom);
+        // shortcut: a Div that cuts it squeezes the page, give browser_place a clip if that matters
+        Rect box = overlap(n->seen, rect(n->rect.left + n->content.left, n->rect.top + n->content.top,
+                                         n->rect.left + n->content.right, n->rect.top + n->content.bottom));
+        int left = webview_px(box.left);
+        int top = webview_px(box.top);
+        int right = webview_px(box.right);
+        int bottom = webview_px(box.bottom);
         web_place(n->view_id, left, top, right - left, bottom - top);
     }
 }
@@ -750,7 +833,8 @@ static void place_roots(Ui *ui) {
     ui->scroll_y = minf(maxf(ui->scroll_y, 0), maxf(ui->content_h - ui->layout_h, 0));
     for (size_t i = 0; i < ui->roots_len; i++) {
         Node *n = &ui->nodes[ui->roots[i]];
-        place_node(ui, n, ui->pad_left + n->x, ui->pad_top + n->y - ui->scroll_y);
+        place_node(ui, n, ui->pad_left + n->x, ui->pad_top + n->y - ui->scroll_y,
+                   rect(-FLT_MAX, -FLT_MAX, FLT_MAX, FLT_MAX), false);
     }
     place_webviews(ui);
 }
@@ -870,6 +954,12 @@ static bool add_elements(Ui *ui, const Element *elements, size_t len, size_t *ou
             web_attach(&e->webview, ui->widget);
             continue;
         }
+        if (e->kind == ELEMENT_IMAGE) {
+            if ((n->image = e->image)) {
+                n->image->shown++;
+            }
+            continue;
+        }
         if (e->children_len > 0) {
             n->children = calloc(e->children_len, sizeof(*n->children));
             if (!n->children) {
@@ -965,16 +1055,78 @@ static void draw_vulkan(Ui *ui, cairo_t *cr, Node *n) {
     cairo_paint(cr);
 }
 
+void *image_create(void *target, const uint8_t *pixels, int width, int height) {
+    (void)target;
+    cairo_surface_t *surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, width, height);
+    if (cairo_surface_status(surface) != CAIRO_STATUS_SUCCESS) {
+        cairo_surface_destroy(surface);
+        return NULL;
+    }
+    cairo_surface_flush(surface);
+    memcpy(cairo_image_surface_get_data(surface), pixels, (size_t)width * height * 4); // its rows have no padding
+    cairo_surface_mark_dirty(surface);
+    return surface;
+}
+
+void image_release(void *bitmap) {
+    cairo_surface_destroy(bitmap);
+}
+
+// Rounded to whole pixels, so a picture shown at its own size stays sharp.
+static float snap(float v, float scale) {
+    return floorf(v * scale + 0.5f) / scale;
+}
+
+static void draw_image(Ui *ui, cairo_t *cr, Node *n) {
+    float dpi = (float)gtk_widget_get_scale_factor(ui->widget);
+    float iw = (float)n->image->width, ih = (float)n->image->height;
+    Rect box = {
+        snap(n->rect.left + n->content.left, dpi) - n->rect.left, snap(n->rect.top + n->content.top, dpi) - n->rect.top,
+        snap(n->rect.left + n->content.right, dpi) - n->rect.left, snap(n->rect.top + n->content.bottom, dpi) - n->rect.top,
+    };
+    float width = box.right - box.left, height = box.bottom - box.top;
+    if (width <= 0 || height <= 0) {
+        return;
+    }
+    // It covers the box; what a box of other proportions leaves out is cut evenly.
+    float scale = maxf(width / iw, height / ih);
+    int level = image_level(n->image, NULL, iw * scale * dpi, ih * scale * dpi);
+    if (level < 0) {
+        return;
+    }
+    float left = n->content.left, top = n->content.top;
+    float right = n->width - n->content.right, bottom = n->height - n->content.bottom;
+    rounded_rect(cr, box, fit_radii((Radii){
+        n->radii.top_left - maxf(left, top), n->radii.top_right - maxf(right, top),
+        n->radii.bottom_right - maxf(right, bottom), n->radii.bottom_left - maxf(left, bottom),
+    }, width, height));
+    cairo_save(cr);
+    cairo_translate(cr, box.left + (width - iw * scale) / 2, box.top + (height - ih * scale) / 2);
+    cairo_scale(cr, iw * scale / (float)(n->image->width >> level), ih * scale / (float)(n->image->height >> level));
+    cairo_set_source_surface(cr, n->image->bitmaps[level], 0, 0);
+    cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_BILINEAR);
+    cairo_pattern_set_extend(cairo_get_source(cr), CAIRO_EXTEND_PAD);
+    cairo_fill(cr);
+    cairo_restore(cr);
+}
+
 static void draw_node(Ui *ui, cairo_t *cr, Node *n) {
     const Style *s = &n->style;
 
     cairo_save(cr);
+    if (memcmp(&n->seen, &n->rect, sizeof(n->rect)) != 0) {
+        cairo_rectangle(cr, n->seen.left, n->seen.top, n->seen.right - n->seen.left, n->seen.bottom - n->seen.top);
+        cairo_clip(cr);
+    }
     cairo_translate(cr, n->rect.left, n->rect.top);
 
     if (visible(s->background_color)) {
         rounded_rect(cr, rect(0, 0, n->width, n->height), n->radii);
         set_color(cr, s->background_color, 1);
         cairo_fill(cr);
+    }
+    if (n->image) {
+        draw_image(ui, cr, n);
     }
     if (n->border_width > 0 && visible(s->border_color)) {
         float half = n->border_width / 2;
@@ -1011,7 +1163,7 @@ static ptrdiff_t hit_test(Ui *ui, float x, float y) {
     for (size_t i = ui->nodes_len; i-- > 0;) {
         size_t idx = ui->order[i];
         const Node *n = &ui->nodes[idx];
-        if (n->hidden || x < n->rect.left || x >= n->rect.right || y < n->rect.top || y >= n->rect.bottom) {
+        if (n->hidden || x < n->seen.left || x >= n->seen.right || y < n->seen.top || y >= n->seen.bottom) {
             continue;
         }
         if (n->radii.top_left <= 0 && n->radii.top_right <= 0 && n->radii.bottom_left <= 0 && n->radii.bottom_right <= 0) {
@@ -1095,6 +1247,9 @@ static uint8_t set_hovered(Ui *ui, size_t idx, bool on) {
     n->style = n->other;
     n->other = tmp;
     n->hovered = on;
+    if (!same_font(&n->style, &n->other)) {
+        refont(ui, n);
+    }
     return n->hover_effect;
 }
 
@@ -1154,6 +1309,7 @@ static void set_mobile(Ui *ui, bool mobile) {
             continue;
         }
         any = true;
+        Style shown = n->style;
         Style normal = n->hovered ? n->other : n->style;
         Style hover = n->hovered ? n->style : n->other;
         Style next = n->alt[0];
@@ -1164,6 +1320,9 @@ static void set_mobile(Ui *ui, bool mobile) {
         n->hovered = n->hovered && n->hover_effect;
         n->style = n->hovered ? next_hover : next;
         n->other = n->hovered ? next : next_hover;
+        if (!same_font(&n->style, &shown)) {
+            refont(ui, n);
+        }
     }
     if (any) {
         sort_by_z(ui);
@@ -1190,6 +1349,9 @@ static void free_nodes(Ui *ui) {
         vkview_destroy(n->vk);
         if (n->kind == ELEMENT_WEBVIEW) {
             web_detach(n->view_id);
+        }
+        if (n->image) {
+            n->image->shown--;
         }
         free(n->children);
         free(n->value);
@@ -1286,10 +1448,8 @@ Ui *ui_create(GtkWidget *widget, const App *app, AsyncHandler handler, ChangeHan
     ui->probe = cairo_create(surface);
     cairo_surface_destroy(surface);
 
-    PangoLayout *probe = text_layout(ui, "Ag", 2);
-    float width;
-    measure_text(probe, &width, &ui->line_height, &ui->line_baseline);
-    g_object_unref(probe);
+    float baseline;
+    measure_line(ui, &(Style){ 0 }, &ui->line_height, &baseline);
 
     ui->transparent = app->transparent;
     ui->fps = app->fps > 0 ? app->fps : 0;
@@ -1335,8 +1495,9 @@ void ui_set_root(Ui *ui, const Element *children, size_t len, bool keep) {
         for (size_t i = 0; i < ui->nodes_len; i++) {
             Node *n = &ui->nodes[i];
             if (n->text && (n->kind == ELEMENT_TEXT || n->kind == ELEMENT_BUTTON)) {
-                ui->reuse[ui->reuse_len++] = (Reuse){ n->kind, n->text, n->text_width, n->text_height,
-                                                      n->text_baseline, n->natural_width, n->wrap_width };
+                ui->reuse[ui->reuse_len++] = (Reuse){ n->kind, n->style.font_size, n->style.font_weight, n->text,
+                                                      n->text_width, n->text_height, n->text_baseline,
+                                                      n->natural_width, n->wrap_width };
                 n->text = NULL;
             }
         }
@@ -1373,6 +1534,7 @@ void ui_set_root(Ui *ui, const Element *children, size_t len, bool keep) {
         }
     }
     web_sweep();
+    images_sweep(false);
     apply_cursor(ui);
     gtk_widget_queue_draw(ui->widget);
 }
@@ -1385,6 +1547,7 @@ void ui_destroy(Ui *ui) {
         g_source_remove(ui->caret_timer);
     }
     free_nodes(ui);
+    images_sweep(true);
 
     if (ui->im) {
         gtk_im_context_set_client_window(ui->im, NULL);
@@ -1434,8 +1597,7 @@ void ui_paint(Ui *ui, cairo_t *cr) {
     if (ui->nav >= 0 && !ui->nodes[ui->nav].hidden) {
         const Node *n = &ui->nodes[ui->nav];
         cairo_save(cr);
-        cairo_translate(cr, n->rect.left, n->rect.top);
-        rounded_rect(cr, rect(-2.5f, -2.5f, n->width + 2.5f, n->height + 2.5f), n->radii);
+        rounded_rect(cr, rect(n->seen.left - 2.5f, n->seen.top - 2.5f, n->seen.right + 2.5f, n->seen.bottom + 2.5f), n->radii);
         set_color(cr, FOCUS_COLOR, 1);
         cairo_set_line_width(cr, 3);
         cairo_stroke(cr);
@@ -1649,6 +1811,12 @@ bool ui_key_press(Ui *ui, GdkEventKey *e) {
     case GDK_KEY_Delete:
     case GDK_KEY_KP_Delete:
         input_erase(ui, n, n->caret, next_pos(n, n->caret));
+        return true;
+    case GDK_KEY_Return:
+    case GDK_KEY_KP_Enter:
+        if (ui->handler && n->on_submit) {
+            ui->handler(n->on_submit);
+        }
         return true;
     }
     return false;

@@ -8,6 +8,7 @@
 #include "engine/shared/vulkan/vk.c"
 #include "engine/shared/audio/audio.c"
 #include "engine/shared/webview/webview.c"
+#include "engine/shared/image.c"
 #include "engine/linux/webview.c"
 #include "engine/linux/async.c"
 #include "engine/linux/gamepad.c"
